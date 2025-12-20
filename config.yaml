@@ -1,0 +1,50 @@
+project:
+  language: "Español Rioplatense"
+  max_news_per_category: 7
+  category_order: ["argentina", "world_news", "technology", "science", "business"]
+
+rss_sources:
+  argentina:
+    - {name: "TN", url: "https://tn.com.ar/rss.xml"}
+    - {name: "La Nacion", url: "https://www.lanacion.com.ar/arc/outboundfeeds/rss/?outputType=xml"}
+    # Perfil: Generalmente libre, buen análisis político.
+    - {name: "Perfil", url: "https://www.perfil.com/feed"}
+    # Ámbito: Foco financiero/político, mayormente accesible.
+    - {name: "Ambito Financiero", url: "https://www.ambito.com/rss/home.xml"}
+
+  world_news:
+    - {name: "BBC World", url: "http://feeds.bbci.co.uk/news/world/rss.xml"}
+    # The Guardian: Famoso por su política de "Open Journalism" (sin paywall).
+    - {name: "The Guardian", url: "https://www.theguardian.com/world/rss"}
+    - {name: "Le Monde (FR)", url: "https://www.lemonde.fr/international/rss_full.xml"}
+    - {name: "Al Jazeera", url: "https://www.aljazeera.com/xml/rss/all.xml"}
+    # Deutsche Welle (DW): Medio público alemán, cobertura global objetiva y libre.
+    - {name: "DW News", url: "https://rss.dw.com/xml/rss-en-all"}
+    # France 24: Medio público francés, libre.
+    - {name: "France 24", url: "https://www.france24.com/en/rss"}
+
+  technology:
+    - {name: "Slashdot", url: "http://rss.slashdot.org/Slashdot/slashdotMain"}
+    - {name: "HackerNews", url: "https://news.ycombinator.com/rss"}
+    - {name: "TechMeme", url: "https://www.techmeme.com/feed.xml"}
+    - {name: "HackerNoon", url: "https://hackernoon.com/feed"}
+    # The Verge: Excelente cobertura consumer/tech, sin paywall duro.
+    - {name: "The Verge", url: "https://www.theverge.com/rss/index.xml"}
+    # TechCrunch: Startup/VC news, mayormente accesible.
+    - {name: "TechCrunch", url: "https://techcrunch.com/feed/"}
+    # Ars Technica: Profundo, técnico, mayormente libre (salvo secciones "Pro").
+    - {name: "Ars Technica", url: "http://feeds.arstechnica.com/arstechnica/index"}
+
+  science:
+    - {name: "ScienceNews", url: "https://www.sciencenews.org/feed"}
+    - {name: "Phys.org", url: "https://phys.org/rss-feed/"}
+    - {name: "NASA Breaking", url: "https://www.nasa.gov/rss/dyn/breaking_news.rss"}
+    # EurekAlert: Comunicados de prensa directos de la ciencia (AAAS), sin paywall.
+    - {name: "EurekAlert", url: "https://www.eurekalert.org/rss/headlines/science"}
+
+  business:
+    - {name: "Investing.com", url: "https://www.investing.com/rss/news.rss"}
+    - {name: "CNBC", url: "https://www.cnbc.com/id/100003114/device/rss/rss.html"}
+    - {name: "Fortune", url: "https://fortune.com/feed"}
+    # Yahoo Finance: El clásico fiable, sin paywall.
+    - {name: "Yahoo Finance", url: "https://finance.yahoo.com/news/rssindex"}

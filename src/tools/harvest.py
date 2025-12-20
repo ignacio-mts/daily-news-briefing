@@ -1,0 +1,135 @@
+import os
+import yaml
+import json
+import logging
+import re
+import feedparser
+import dateparser
+import trafilatura
+from datetime import datetime, timedelta
+from typing import Dict, List, Any, Optional
+
+# Setup logging
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
+def load_config() -> Dict[str, Any]:
+    """Loads the main configuration file."""
+    try:
+        with open("config.yaml", "r") as f:
+            return yaml.safe_load(f)
+    except FileNotFoundError:
+        logger.error("config.yaml not found.")
+        return {}
+
+def sanitize_filename(name: str) -> str:
+    """Sanitizes a string to be safe for filenames."""
+    # Remove invalid characters, replace spaces with underscores, lower case
+    s = re.sub(r'[\\/*?:"<>|]', "", name)
+    s = s.replace(" ", "_")
+    return s.lower()[:100]  # Limit length
+
+def get_harvest_timestamp() -> str:
+    """Gets the harvest timestamp from env or uses current time."""
+    return os.getenv("HARVEST_TIMESTAMP", datetime.now().strftime("%Y%m%d-%H%M%S"))
+
+def save_single_article(category: str, source_name: str, article: Dict[str, Any]):
+    """Saves a single article to a JSON file."""
+    timestamp_dir = get_harvest_timestamp()
+    workspace_dir = os.path.join("workspace/raw_news", timestamp_dir)
+    
+    # Sanitize inputs
+    safe_category = sanitize_filename(category)
+    safe_source = sanitize_filename(source_name)
+    safe_title = sanitize_filename(article.get("title", "untitled"))
+    
+    # Create directory: workspace/raw_news/{timestamp}/{category}/{site}/
+    target_dir = os.path.join(workspace_dir, safe_category, safe_source)
+    os.makedirs(target_dir, exist_ok=True)
+    
+    filename = f"{safe_title}.json"
+    filepath = os.path.join(target_dir, filename)
+    
+    data = {
+        "category": category,
+        "source": source_name,
+        "fetched_at": datetime.now().isoformat(),
+        **article
+    }
+    
+    try:
+        with open(filepath, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        logger.error(f"Failed to save article {filepath}: {e}")
+
+def is_recent(entry_date: Optional[datetime]) -> bool:
+    """Checks if the article was published in the last 24 hours."""
+    if not entry_date:
+        return True # Default to keep if no date (conservative)
+    
+    # Ensure timezone awareness compatibility
+    now = datetime.now(entry_date.tzinfo)
+    delta = now - entry_date
+    return delta <= timedelta(hours=24)
+
+def fetch_category_news(category: str) -> int:
+    """
+    Fetches news for a specific category from configured RSS sources.
+    Saves the results directly to the filesystem.
+    Returns the count of saved articles.
+    """
+    config = load_config()
+    sources = config.get("rss_sources", {}).get(category, [])
+    
+    if not sources:
+        logger.warning(f"No RSS sources found for category '{category}'.")
+        return 0
+    
+    total_saved = 0
+    logger.info(f"Fetching RSS news for category: {category} from {len(sources)} sources")
+    
+    for source in sources:
+        source_name = source["name"]
+        source_url = source["url"]
+        
+        try:
+            feed = feedparser.parse(source_url)
+            
+            if feed.bozo:
+                logger.warning(f"Issues parsing feed {source_name}: {feed.bozo_exception}")
+
+            for entry in feed.entries:
+                # Parse date
+                published_str = entry.get("published", entry.get("updated", ""))
+                published_dt = dateparser.parse(published_str) if published_str else None
+                
+                if is_recent(published_dt):
+                    link = entry.get("link", "")
+                    content_full = ""
+                    
+                    if link:
+                        try:
+                            downloaded = trafilatura.fetch_url(link)
+                            if downloaded:
+                                content_full = trafilatura.extract(downloaded) or ""
+                        except Exception as e:
+                            logger.error(f"Failed to fetch content for {link}: {e}")
+                    
+                    article = {
+                        "title": entry.get("title", "No Title"),
+                        "url": link,
+                        "summary": entry.get("summary", ""),
+                        "published_date": published_dt.isoformat() if published_dt else None,
+                        "author": entry.get("author", ""),
+                        "content_full": content_full
+                    }
+                    
+                    save_single_article(category, source_name, article)
+                    total_saved += 1
+                
+        except Exception as e:
+            logger.error(f"Error fetching/parsing {source_name}: {e}")
+            continue
+
+    return total_saved
