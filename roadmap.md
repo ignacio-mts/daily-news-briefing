@@ -37,10 +37,11 @@ Expand harvesting capabilities beyond simple RSS feeds to support any website or
   - Which social networks should we prioritize for the MVP of this feature?
   - Will we rely entirely on LLM UI navigation, or use unofficial/official APIs where available to ensure stability?
 
-### 4. Visibility During Clustering
+### ~~4. Visibility During Clustering~~ ✅ Done
 - **Scope**: Clustering offers no visibility while it is running.
 - **Approach**:
-  - Give visibility of what's going on during the clustering process (e.g., progress indicators, streaming logs, or intermediate updates).
+  - ~~Give visibility of what's going on during the clustering process (e.g., progress indicators, streaming logs, or intermediate updates).~~
+  - **Implemented**: Each batch now prints a header, an LLM spinner, a preview of discovered cluster topics, a running total, and an animated cooldown progress bar between batches.
 
 ### 5. Modular Script Separation
 - **Scope**: Separate the stages into different scripts (harvest, cluster, select, redact).

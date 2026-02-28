@@ -5,9 +5,12 @@ from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import PydanticOutputParser
 import time
+from rich.console import Console as RichConsole
+from rich.table import Table
+from rich.panel import Panel
+from rich.progress import Progress, SpinnerColumn, BarColumn, TextColumn, TimeElapsedColumn
 
 # Setup logging
 logger = logging.getLogger("news_briefing")
@@ -90,12 +93,13 @@ class LLMClusterMaker:
                     raise e
         raise Exception("Max retries exceeded for rate limit.")
 
-    def cluster_articles(self, articles: List[Dict[str, Any]]) -> List[NewsCluster]:
+    def cluster_articles(self, articles: List[Dict[str, Any]], console: Optional["RichConsole"] = None) -> List[NewsCluster]:
         """Clusters articles into stories using LLM, batched to avoid rate limits."""
         if not articles:
             return []
 
         BATCH_SIZE = 40
+        COOLDOWN_SECS = 10
         all_clusters = []
         
         parser = PydanticOutputParser(pydantic_object=ClusterList)
@@ -116,6 +120,8 @@ class LLMClusterMaker:
         chunks = [articles[i:i + BATCH_SIZE] for i in range(0, len(articles), BATCH_SIZE)]
         
         logger.info(f"Clustering {len(articles)} articles in {len(chunks)} batches...")
+        if console:
+            console.print(f"[bold cyan]  📦 Clustering [yellow]{len(articles)}[/yellow] articles across [yellow]{len(chunks)}[/yellow] batch(es) of up to {BATCH_SIZE} each.[/bold cyan]")
         
         for i, chunk in enumerate(chunks):
             articles_input = []
@@ -125,25 +131,65 @@ class LLMClusterMaker:
                 articles_input.append(f"ID: {a['temp_id']}\nCategory: {category}\nTitle: {a.get('title')}\nSource: {a.get('source')}\nSummary: {summary}\n")
             
             articles_text = "\n---\n".join(articles_input)
+
+            if console:
+                console.rule(f"[bold cyan]Batch {i+1}/{len(chunks)}[/bold cyan] — {len(chunk)} articles")
             
             try:
                 logger.info(f"Clustering articles batch {i+1}/{len(chunks)}...")
-                result = self._retry_with_backoff(
-                    (prompt | self.llm | parser).invoke, 
-                    input={
-                        "articles_text": articles_text,
-                        "format_instructions": parser.get_format_instructions()
-                    }
-                )
+                if console:
+                    with console.status(f"[bold green]  🤖 Asking LLM to cluster batch {i+1}...[/bold green]"):
+                        result = self._retry_with_backoff(
+                            (prompt | self.llm | parser).invoke, 
+                            input={
+                                "articles_text": articles_text,
+                                "format_instructions": parser.get_format_instructions()
+                            }
+                        )
+                else:
+                    result = self._retry_with_backoff(
+                        (prompt | self.llm | parser).invoke, 
+                        input={
+                            "articles_text": articles_text,
+                            "format_instructions": parser.get_format_instructions()
+                        }
+                    )
                 all_clusters.extend(result.clusters)
+                if console:
+                    console.print(f"  ✅ Batch {i+1} done — [green]{len(result.clusters)} clusters[/green] found. Running total: [yellow]{len(all_clusters)}[/yellow]")
+                    # Preview the discovered cluster topics
+                    for c in result.clusters:
+                        console.print(f"     [dim]• {c.topic_summary[:80]}[/dim]")
             except Exception as e:
                 logger.error(f"Batch {i+1} failed: {e}")
-            
-            time.sleep(10)
+                if console:
+                    console.print(f"  [bold red]❌ Batch {i+1} failed:[/bold red] {e}")
+
+            # Cooldown between batches (skip after the last one)
+            if i < len(chunks) - 1:
+                if console:
+                    with Progress(
+                        SpinnerColumn(),
+                        TextColumn("[cyan]  ⏳ Cooldown before next batch..."),
+                        BarColumn(),
+                        TextColumn("[cyan]{task.completed}s / {task.total}s"),
+                        transient=True,
+                        console=console,
+                    ) as progress:
+                        task = progress.add_task("", total=COOLDOWN_SECS)
+                        for _ in range(COOLDOWN_SECS):
+                            time.sleep(1)
+                            progress.advance(task)
+                else:
+                    time.sleep(COOLDOWN_SECS)
                 
         # Sanitize IDs to 4-digit format sequentially
         for idx, cluster in enumerate(all_clusters, start=1):
             cluster.id = f"{idx:04d}"
+
+        if console:
+            console.rule("[bold green]Clustering Complete[/bold green]")
+            console.print(f"  🎉 Total clusters found: [bold green]{len(all_clusters)}[/bold green]")
             
         return all_clusters
 

@@ -47,10 +47,9 @@ def run_cluster(target_dir: str = None):
     
     # 2. Cluster Globally
     console.rule("[bold cyan]Step 2: Clustering globally[/bold cyan]")
-    with console.status("[bold green]Clustering globally...[/bold green]"):
-        clusters = curator.cluster_articles(articles)
+    clusters = curator.cluster_articles(articles, console=console)
     
-    console.print(f"Found {len(clusters)} unique event clusters.")
+    console.print(f"Found [bold green]{len(clusters)}[/bold green] unique event clusters.")
     
     # Save the intermediate state
     output_path = os.path.join(target_dir, "clusters.json")
