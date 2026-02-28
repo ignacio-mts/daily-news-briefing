@@ -27,24 +27,23 @@ class ClusterList(BaseModel):
 
 class SelectedStory(BaseModel):
     cluster_id: str = Field(description="The ID of the selected cluster")
-    reason: str = Field(description="Why this story was selected (importance, relevance)")
+    category: str = Field(description="The best matching category for this story (e.g. 'argentina', 'technology')")
+    reason: str = Field(description="Why this story was selected (matches interest X, major event, etc.)")
 
 class SelectionOutput(BaseModel):
     selected_stories: List[SelectedStory] = Field(description="List of selected stories, ordered by importance")
 
 # --- Curator Implementation ---
 
-def load_category_articles(base_path: str, category: str) -> List[Dict[str, Any]]:
-    """Loads all JSON articles for a category, returning them with a temporary numeric ID."""
+def load_all_articles(base_path: str) -> List[Dict[str, Any]]:
+    """Loads all JSON articles from all categories, returning them with a temporary numeric ID."""
     articles = []
-    category_path = os.path.join(base_path, category)
-    
-    if not os.path.exists(category_path):
-        logger.warning(f"Category path not found: {category_path}")
+    if not os.path.exists(base_path):
+        logger.warning(f"Base path not found: {base_path}")
         return []
 
     id_counter = 1
-    for root, _, files in os.walk(category_path):
+    for root, _, files in os.walk(base_path):
         for file in files:
             if file.endswith(".json"):
                 try:
@@ -58,7 +57,7 @@ def load_category_articles(base_path: str, category: str) -> List[Dict[str, Any]
     return articles
 
 class Curator:
-    def __init__(self, model_name: str = "gemini-2.0-flash-exp"):
+    def __init__(self, model_name: str = "gemini-flash-latest"):
         api_key = os.getenv("GOOGLE_API_KEY")
         if not api_key:
             raise ValueError("GOOGLE_API_KEY not set")
@@ -121,7 +120,8 @@ class Curator:
             articles_input = []
             for a in chunk:
                 summary = a.get("summary", "")[:200]
-                articles_input.append(f"ID: {a['temp_id']}\nTitle: {a.get('title')}\nSource: {a.get('source')}\nSummary: {summary}\n")
+                category = a.get("category", "general")
+                articles_input.append(f"ID: {a['temp_id']}\nCategory: {category}\nTitle: {a.get('title')}\nSource: {a.get('source')}\nSummary: {summary}\n")
             
             articles_text = "\n---\n".join(articles_input)
             
@@ -143,8 +143,8 @@ class Curator:
                 
         return all_clusters
 
-    def select_top_stories(self, clusters: List[NewsCluster], max_stories: int = 7) -> List[str]:
-        """Selects the top N most important stories from the clusters."""
+    def select_top_stories(self, clusters: List[NewsCluster], max_stories: int = 25, interests_map: Dict[str, str] = {}) -> List[SelectedStory]:
+        """Selects the top N most important stories from the clusters, based on interests."""
         if not clusters:
             return []
         
@@ -153,16 +153,20 @@ class Curator:
             clusters_input.append(f"ClusterID: {c.id}\nTopic: {c.topic_summary}\nArticle Count: {len(c.article_ids)}")
             
         clusters_text = "\n".join(clusters_input)
+        interests_json = json.dumps(interests_map, indent=2, ensure_ascii=False)
         
         parser = PydanticOutputParser(pydantic_object=SelectionOutput)
         
         prompt = ChatPromptTemplate.from_messages([
-            ("system", "You are an expert News Editor. Your task is to select the most important stories for a daily briefing."),
+            ("system", "You are an expert Editor-in-Chief. Your task is to select the most important stories for a daily briefing."),
             ("user", """Here is a list of news clusters (stories) from multiple batches, so there may be DUPLICATES (same story appeared in different batches).
             
+            Task:
             1. Consolidate duplicates: If multiple clusters refer to the exact same event, treat them as one.
-            2. You MUST select EXACTLY {max_stories} stories. Do not select fewer unless the total number of unique clusters is less than {max_stories}.
-            3. Prioritize major political, economic, or scientific events.
+            2. You MUST select EXACTLY {max_stories} stories total.
+            3. **Assign a Category**: For each selected story, assign it to one of the following categories based on its content: {categories_list}.
+            4. **Prioritize Interests**: Use the following interests map to decide what is important for each category:
+            {interests_json}
             
             Clusters:
             {clusters_text}
@@ -179,17 +183,19 @@ class Curator:
                 chain.invoke,
                 input={
                     "max_stories": max_stories,
+                    "categories_list": list(interests_map.keys()),
+                    "interests_json": interests_json,
                     "clusters_text": clusters_text,
                     "format_instructions": parser.get_format_instructions()
                 }
             )
             
-            # Return list of cluster IDs
-            return [s.cluster_id for s in result.selected_stories]
+            return result.selected_stories
         except Exception as e:
             logger.error(f"Selection failed: {e}")
             sorted_clusters = sorted(clusters, key=lambda x: len(x.article_ids), reverse=True)
-            return [c.id for c in sorted_clusters[:max_stories]]
+            # Fallback: just return top N by size, assigned to 'general'
+            return [SelectedStory(cluster_id=c.id, category="general", reason="Fallback") for c in sorted_clusters[:max_stories]]
 
     def get_articles_for_cluster(self, cluster: NewsCluster, all_articles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Helper to retrieve full article objects for a cluster."""

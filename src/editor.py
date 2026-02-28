@@ -15,7 +15,7 @@ class BriefingItem(BaseModel):
     urls: List[str] = Field(description="List of URLs corresponding to the sources")
 
 class Editor:
-    def __init__(self, model_name: str = "gemini-2.0-flash-exp"):
+    def __init__(self, model_name: str = "gemini-pro-latest"):
         api_key = os.getenv("GOOGLE_API_KEY")
         if not api_key:
             raise ValueError("GOOGLE_API_KEY not set")
@@ -74,8 +74,8 @@ class Editor:
             
             Guidelines:
             1. **Title**: Professional, descriptive, non-clickbait. Clear and matter-of-fact. In {language}.
-            2. **Summary**: Exactly 2 paragraphs. Synthesize facts. Avoid "According to...", just state the facts unless attribution is critical for an opinion. Write in {language}.
-            3. **Tone**: Objective, serious, informative. No "Ragebait" or emotional manipulation.
+            2. **Summary**: Detailed and comprehensive summary. Do not limit yourself to 2 paragraphs if more are needed to explain the context. Synthesize facts. Avoid "According to...", just state the facts unless attribution is critical for an opinion. Write in {language}.
+            3. **Tone**: Objective, serious, informative. No "Ragebait" or emotional manipulation. Use a engaging but formal news tone.
             4. **Sources**: List the names of the sources you used.
             """),
             ("user", """Here are the source articles for this story:

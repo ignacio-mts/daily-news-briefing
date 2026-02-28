@@ -6,11 +6,11 @@ help:
 	@echo "  make curate    - Curate and publish the latest harvest"
 
 harvest:
-	PYTHONPATH=. uv run python src/main.py harvest
+	uv run -m src.main harvest
 
 curate:
-	PYTHONPATH=. uv run python src/main.py curate $(if $(DIR),--dir $(DIR),)
+	uv run -m src.main curate $(if $(DIR),--dir $(DIR),)
 
 getnews:
-	PYTHONPATH=. uv run python src/main.py harvest
-	PYTHONPATH=. uv run python src/main.py curate
+	uv run -m src.main harvest
+	uv run -m src.main curate

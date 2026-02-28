@@ -10,7 +10,8 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Any, Optional
 
 # Setup logging
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+# Setup logging
+# Note: BasicConfig should be handled by the entry point
 logger = logging.getLogger(__name__)
 
 def load_config() -> Dict[str, Any]:
@@ -71,30 +72,58 @@ def is_recent(entry_date: Optional[datetime]) -> bool:
     # Ensure timezone awareness compatibility
     now = datetime.now(entry_date.tzinfo)
     delta = now - entry_date
-    return delta <= timedelta(hours=24)
+    return delta <= timedelta(hours=48)
 
-def fetch_category_news(category: str) -> int:
+def fetch_category_news(category: str, on_progress: Optional[callable] = None) -> List[Dict[str, Any]]:
     """
     Fetches news for a specific category from configured RSS sources.
     Saves the results directly to the filesystem.
-    Returns the count of saved articles.
+    Returns a list of results per source: {'source': name, 'count': saved_count, 'error': str|None}
     """
     config = load_config()
-    sources = config.get("rss_sources", {}).get(category, [])
+    
+    # Try new structure first
+    sources = config.get("categories", {}).get(category, {}).get("feeds", [])
+    
+    # Fallback to old structure
+    if not sources:
+        sources = config.get("rss_sources", {}).get(category, [])
     
     if not sources:
         logger.warning(f"No RSS sources found for category '{category}'.")
-        return 0
+        return []
     
-    total_saved = 0
-    logger.info(f"Fetching RSS news for category: {category} from {len(sources)} sources")
+    logger.debug(f"Fetching RSS news for category: {category} from {len(sources)} sources")
     
+    HEADERS = {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+    }
+
+    results = []
+
     for source in sources:
         source_name = source["name"]
         source_url = source["url"]
+        source_saved_count = 0
+        article_errors = []
+        error_msg = None
         
         try:
-            feed = feedparser.parse(source_url)
+            # Fetch feed content first...
+            import requests
+            try:
+                response = requests.get(source_url, headers=HEADERS, timeout=15)
+                response.raise_for_status()
+                feed_content = response.content
+            except Exception as e:
+                error_msg = str(e)
+                logger.debug(f"Failed to fetch feed {source_name} ({source_url}): {e}") 
+                results.append({"source": source_name, "count": 0, "error": error_msg, "article_errors": []})
+                if on_progress:
+                     on_progress(source_name, 0, error_msg)
+                continue
+
+            feed = feedparser.parse(feed_content)
             
             if feed.bozo:
                 logger.warning(f"Issues parsing feed {source_name}: {feed.bozo_exception}")
@@ -110,11 +139,17 @@ def fetch_category_news(category: str) -> int:
                     
                     if link:
                         try:
-                            downloaded = trafilatura.fetch_url(link)
+                            response = requests.get(link, headers=HEADERS, timeout=20) 
+                            if response.status_code == 200:
+                                downloaded = response.text
+                            else:
+                                downloaded = None
+
                             if downloaded:
                                 content_full = trafilatura.extract(downloaded) or ""
                         except Exception as e:
-                            logger.error(f"Failed to fetch content for {link}: {e}")
+                            logger.debug(f"Failed to fetch content for {link}: {e}") 
+                            article_errors.append(f"{link}: {str(e)}")
                     
                     article = {
                         "title": entry.get("title", "No Title"),
@@ -126,10 +161,20 @@ def fetch_category_news(category: str) -> int:
                     }
                     
                     save_single_article(category, source_name, article)
-                    total_saved += 1
+                    source_saved_count += 1
                 
         except Exception as e:
-            logger.error(f"Error fetching/parsing {source_name}: {e}")
-            continue
+            error_msg = str(e)
+            logger.debug(f"Error processing {source_name}: {e}")
+        
+        results.append({
+            "source": source_name, 
+            "count": source_saved_count, 
+            "error": error_msg,
+            "article_errors": article_errors
+        })
+        
+        if on_progress:
+            on_progress(source_name, source_saved_count, error_msg)
 
-    return total_saved
+    return results
