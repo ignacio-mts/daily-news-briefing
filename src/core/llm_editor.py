@@ -14,8 +14,8 @@ class BriefingItem(BaseModel):
     sources: List[str] = Field(description="List of source names used (e.g., ['La Nacion', 'Clarín'])")
     urls: List[str] = Field(description="List of URLs corresponding to the sources")
 
-class Editor:
-    def __init__(self, model_name: str = "gemini-pro-latest"):
+class LLMEditor:
+    def __init__(self, model_name: str = "gemini-2.5-flash"):
         api_key = os.getenv("GOOGLE_API_KEY")
         if not api_key:
             raise ValueError("GOOGLE_API_KEY not set")
@@ -38,14 +38,16 @@ class Editor:
             try:
                 return func(**kwargs)
             except Exception as e:
-                error_str = str(e)
-                if "429" in error_str or "RESOURCE_EXHAUSTED" in error_str:
-                    delay = (base_delay * (2 ** attempt)) + random.uniform(1, 5)
-                    logger.warning(f"Rate limited (429). Retrying in {delay:.2f}s... (Attempt {attempt+1}/{max_retries})")
-                    time.sleep(delay)
+                error_str = str(e).lower()
+                retryable_errors = ["429", "503", "500", "502", "resource_exhausted", "too_many_requests", "service unavailable", "internal server error"]
+                
+                if any(err in error_str for err in retryable_errors):
+                    delay = (base_delay * (2 ** attempt)) + self.random.uniform(1, 5) if hasattr(self, 'random') else (base_delay * (2 ** attempt)) + __import__('random').uniform(1, 5)
+                    logger.warning(f"API busy or error ({str(e)[:50]}). Retrying in {delay:.2f}s... (Attempt {attempt+1}/{max_retries})")
+                    __import__('time').sleep(delay)
                 else:
                     raise e
-        raise Exception("Max retries exceeded for rate limit.")
+        raise Exception("Max retries exceeded for API errors.")
 
     def write_story(self, articles: List[Dict[str, Any]], language: str = "English") -> BriefingItem:
         """Writes a briefing item from a list of related articles."""
@@ -65,8 +67,6 @@ class Editor:
             
         context_text = "\n".join(context_parts)
 
-        parser = PydanticOutputParser(pydantic_object=BriefingItem)
-
         prompt = ChatPromptTemplate.from_messages([
             ("system", """You are an expert News Editor for a premium daily briefing.
             Your goal is to write a concise, objective, and high-quality summary of a news story based on multiple sources.
@@ -83,11 +83,11 @@ class Editor:
             {context_text}
             
             Write the briefing item in {language}.
-            {format_instructions}
             """)
         ])
 
-        chain = prompt | self.llm | parser
+        structured_llm = self.llm.with_structured_output(BriefingItem)
+        chain = prompt | structured_llm
         
         try:
             logger.info(f"Writing story from {len(articles)} sources...")
@@ -95,8 +95,7 @@ class Editor:
                 chain.invoke,
                 input={
                     "context_text": context_text,
-                    "language": language,
-                    "format_instructions": parser.get_format_instructions()
+                    "language": language
                 }
             )
             

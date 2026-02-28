@@ -18,7 +18,7 @@ class ArticleRef(BaseModel):
     title: str = Field(description="The title of the article")
 
 class NewsCluster(BaseModel):
-    id: str = Field(description="Unique ID for the cluster (e.g., 'story_1')")
+    id: str = Field(description="Unique 4-digit ID for the cluster (e.g., '0001')")
     topic_summary: str = Field(description="Brief 1-sentence summary of what this group of articles is about")
     article_ids: List[int] = Field(description="List of article IDs belonging to this cluster")
 
@@ -43,9 +43,10 @@ def load_all_articles(base_path: str) -> List[Dict[str, Any]]:
         return []
 
     id_counter = 1
+    ignore_files = {"clusters.json", "selections.json", "redactions.json"}
     for root, _, files in os.walk(base_path):
         for file in files:
-            if file.endswith(".json"):
+            if file.endswith(".json") and file not in ignore_files:
                 try:
                     with open(os.path.join(root, file), 'r') as f:
                         data = json.load(f)
@@ -56,7 +57,7 @@ def load_all_articles(base_path: str) -> List[Dict[str, Any]]:
                     logger.error(f"Error loading {file}: {e}")
     return articles
 
-class Curator:
+class LLMClusterMaker:
     def __init__(self, model_name: str = "gemini-flash-latest"):
         api_key = os.getenv("GOOGLE_API_KEY")
         if not api_key:
@@ -138,9 +139,12 @@ class Curator:
             except Exception as e:
                 logger.error(f"Batch {i+1} failed: {e}")
             
-            # Rate limit spacing for clustering
             time.sleep(10)
                 
+        # Sanitize IDs to 4-digit format sequentially
+        for idx, cluster in enumerate(all_clusters, start=1):
+            cluster.id = f"{idx:04d}"
+            
         return all_clusters
 
     def select_top_stories(self, clusters: List[NewsCluster], max_stories: int = 25, interests_map: Dict[str, str] = {}) -> List[SelectedStory]:

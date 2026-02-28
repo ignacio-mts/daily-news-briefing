@@ -37,6 +37,26 @@ Expand harvesting capabilities beyond simple RSS feeds to support any website or
   - Which social networks should we prioritize for the MVP of this feature?
   - Will we rely entirely on LLM UI navigation, or use unofficial/official APIs where available to ensure stability?
 
+### 4. Visibility During Clustering
+- **Scope**: Clustering offers no visibility while it is running.
+- **Approach**:
+  - Give visibility of what's going on during the clustering process (e.g., progress indicators, streaming logs, or intermediate updates).
+
+### 5. Modular Script Separation
+- **Scope**: Separate the stages into different scripts (harvest, cluster, select, redact).
+- **Approach**:
+  - Enable calling each stage script one by one.
+  - Provide a unified script (e.g., `getnews`) that can call them sequentially.
+
+### 6. Parallelised Story Redaction
+- **Scope**: Speed up the generation of the final briefing pieces by writing stories in parallel.
+- **Approach**:
+  - Run the `redact` phase asynchronously so multiple LLM calls can process `BriefingItem` instances simultaneously.
+  - Gather and order the results based on the initial input sequence.
+- **Questions to Refine**:
+  - What is the optimal concurrency limit to avoid rate limiting on the LLM API provider?
+  - Do we need a dedicated error-handling mechanism for partial failures during generation?
+
 ---
 
 ## 🛠️ Next Steps for Refinement

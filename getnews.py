@@ -1,0 +1,60 @@
+import argparse
+from rich.console import Console
+from rich.panel import Panel
+
+from src.stages.harvest import run_harvester
+from src.stages.cluster import run_cluster
+from src.stages.select import run_select
+from src.stages.redact import run_redact
+from src.stages.publish import run_publish
+
+console = Console()
+
+def main():
+    parser = argparse.ArgumentParser(description="Run the entire News Briefing pipeline sequentially.")
+    parser.add_argument("--dir", help="Path to raw_news directory to resume from a timestamp (skips harvest)")
+    parser.add_argument("--test", action="store_true", help="Run in test mode (harvest only TN and Slashdot).")
+    args = parser.parse_args()
+
+    console.print(Panel("[bold magenta]News Briefing Pipeline Orchestrator[/bold magenta]", title="getnews.py"))
+
+    target_dir = args.dir
+
+    if not target_dir:
+        # Phase 1: Harvest
+        if args.test:
+            target_dir = run_harvester(sources=["TN", "Slashdot"])
+        else:
+            target_dir = run_harvester()
+        if not target_dir:
+            console.print("[bold red]Pipeline stopped: Harvesting failed.[/bold red]")
+            return
+
+    # Phase 2: Cluster
+    cluster_output = run_cluster(target_dir)
+    if not cluster_output:
+        console.print("[bold red]Pipeline stopped: Clustering failed.[/bold red]")
+        return
+
+    # Phase 3: Select
+    select_output = run_select(target_dir)
+    if not select_output:
+        console.print("[bold red]Pipeline stopped: Selection failed.[/bold red]")
+        return
+
+    # Phase 4: Redact
+    redact_output = run_redact(target_dir)
+    if not redact_output:
+        console.print("[bold red]Pipeline stopped: Redaction failed.[/bold red]")
+        return
+
+    # Phase 5: Publish
+    publish_output = run_publish(target_dir)
+    if not publish_output:
+        console.print("[bold red]Pipeline stopped: Publishing failed.[/bold red]")
+        return
+
+    console.print("[bold green]Pipeline completed successfully![/bold green]")
+
+if __name__ == "__main__":
+    main()

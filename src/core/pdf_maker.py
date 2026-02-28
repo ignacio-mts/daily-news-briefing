@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import List, Dict, Any
 from jinja2 import Environment, BaseLoader
 from weasyprint import HTML, CSS
-from src.editor import BriefingItem
+from src.core.llm_editor import BriefingItem
 
 logger = logging.getLogger("news_briefing")
 
@@ -111,7 +111,7 @@ BRIEFING_TEMPLATE = """
 </html>
 """
 
-class Publisher:
+class PDFMaker:
     def generate_pdf(self, content_map: Dict[str, List[BriefingItem]], output_path: str):
         """Generates a PDF from the mapped content (category -> list of stories)."""
         logger.info(f"Generating PDF at {output_path}")

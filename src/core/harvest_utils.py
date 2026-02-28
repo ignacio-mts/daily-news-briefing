@@ -74,7 +74,7 @@ def is_recent(entry_date: Optional[datetime]) -> bool:
     delta = now - entry_date
     return delta <= timedelta(hours=48)
 
-def fetch_category_news(category: str, on_progress: Optional[callable] = None) -> List[Dict[str, Any]]:
+def fetch_category_news(category: str, sources_override: Optional[List[Dict[str, str]]] = None, on_progress: Optional[callable] = None) -> List[Dict[str, Any]]:
     """
     Fetches news for a specific category from configured RSS sources.
     Saves the results directly to the filesystem.
@@ -82,12 +82,15 @@ def fetch_category_news(category: str, on_progress: Optional[callable] = None) -
     """
     config = load_config()
     
-    # Try new structure first
-    sources = config.get("categories", {}).get(category, {}).get("feeds", [])
-    
-    # Fallback to old structure
-    if not sources:
-        sources = config.get("rss_sources", {}).get(category, [])
+    if sources_override is not None:
+        sources = sources_override
+    else:
+        # Try new structure first
+        sources = config.get("categories", {}).get(category, {}).get("feeds", [])
+        
+        # Fallback to old structure
+        if not sources:
+            sources = config.get("rss_sources", {}).get(category, [])
     
     if not sources:
         logger.warning(f"No RSS sources found for category '{category}'.")
@@ -104,6 +107,9 @@ def fetch_category_news(category: str, on_progress: Optional[callable] = None) -
     for source in sources:
         source_name = source["name"]
         source_url = source["url"]
+        
+
+            
         source_saved_count = 0
         article_errors = []
         error_msg = None
