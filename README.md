@@ -56,4 +56,13 @@ If you prefer step-by-step execution, run the following sequentially:
 
 ## Configuration
 
-Modify `config.yaml` to add/remove RSS sources and configure categories.
+Modify `config.yaml` to add/remove RSS/Web sources and configure categories.
+
+## Testing
+
+A `tests/` directory is available to safely verify new additions without running the full pipeline:
+
+```bash
+# Test the web scraper and RSS fallback logic in isolation
+uv run tests/test_web_harvest.py
+```

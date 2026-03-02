@@ -9,17 +9,7 @@ Expand harvesting capabilities beyond simple RSS feeds to support any website or
 
 ## 🚀 Proposed Features
 
-### 1. LLM-Powered Web Navigation & Extraction
-- **Scope**: Support for retrieving news from websites that do not offer RSS feeds.
-- **Approach**:
-  - Integrate a headless browser (e.g., Playwright or Selenium).
-  - Use an LLM (either via API like OpenAI/Anthropic, or Local models) to navigate the DOM.
-  - If information cannot be obtained from the DOM, use vision capabilities (screenshots) and text extraction to autonomously locate and retrieve articles or news items from a target URL.
-- **Questions to Refine**:
-  - Should we standardise on an existing browser agent framework (e.g., Browser-Use, Autogen), or build a custom lightweight solution?
-  - Do we prefer local LLMs to save on API costs and improve privacy, or API-based LLMs for reliability and speed?
-
-### 2. Authenticated Session Management
+### Authenticated Session Management
 - **Scope**: Ability to traverse and harvest content from websites that require a user login (e.g., paid newsletters, premium news sites).
 - **Approach**:
   - When authentication is needed, open a browser window to let the user manually authenticate.
@@ -28,7 +18,7 @@ Expand harvesting capabilities beyond simple RSS feeds to support any website or
   - Where is the best place to store the session tokens/cookies locally so they remain secure but easily accessible to the agent?
   - How do we handle session expiration (e.g., gracefully detect a logged-out state and prompt the user to log in again)?
 
-### 3. Social Network Integration
+### Social Network Integration
 - **Scope**: Use social networks (e.g., Twitter/X, LinkedIn, Reddit, Substack) as primary news sources.
 - **Approach**:
   - Define custom navigation/scraping steps or let the LLM handle dynamic social media interfaces.
@@ -37,19 +27,8 @@ Expand harvesting capabilities beyond simple RSS feeds to support any website or
   - Which social networks should we prioritize for the MVP of this feature?
   - Will we rely entirely on LLM UI navigation, or use unofficial/official APIs where available to ensure stability?
 
-### ~~4. Visibility During Clustering~~ ✅ Done
-- **Scope**: Clustering offers no visibility while it is running.
-- **Approach**:
-  - ~~Give visibility of what's going on during the clustering process (e.g., progress indicators, streaming logs, or intermediate updates).~~
-  - **Implemented**: Each batch now prints a header, an LLM spinner, a preview of discovered cluster topics, a running total, and an animated cooldown progress bar between batches.
 
-### 5. Modular Script Separation
-- **Scope**: Separate the stages into different scripts (harvest, cluster, select, redact).
-- **Approach**:
-  - Enable calling each stage script one by one.
-  - Provide a unified script (e.g., `getnews`) that can call them sequentially.
-
-### 6. Parallelised Story Redaction
+### Parallelised Story Redaction
 - **Scope**: Speed up the generation of the final briefing pieces by writing stories in parallel.
 - **Approach**:
   - Run the `redact` phase asynchronously so multiple LLM calls can process `BriefingItem` instances simultaneously.
@@ -57,6 +36,24 @@ Expand harvesting capabilities beyond simple RSS feeds to support any website or
 - **Questions to Refine**:
   - What is the optimal concurrency limit to avoid rate limiting on the LLM API provider?
   - Do we need a dedicated error-handling mechanism for partial failures during generation?
+
+### Automated Cron Scheduling
+- **Scope**: Set up the system to run automatically every morning without manual intervention.
+- **Approach**:
+  - Create a cron job or systemd timer to execute the pipeline daily before the user wakes up.
+  - Ensure the Python environment (`uv run`) and context are properly initialized in headless environments.
+
+### Email Delivery System
+- **Scope**: Send the final Markdown/HTML summary directly to the user's inbox.
+- **Approach**:
+  - Integrate an SMTP client script that takes the final output from the `publish` stage.
+  - Configure sender credentials securely via environment variables (`.env`).
+
+### Local TTS Audio Briefing
+- **Scope**: Generate a readable, podcast-style audio version of the briefing using a local Text-To-Speech LLM.
+- **Approach**:
+  - Use a local model (e.g. Kokoro, Bark, or Piper) to process the final summary text into a `.wav` or `.mp3` file.
+  - Attach the audio file to the Email Delivery or save it to a cloud drive.
 
 ---
 

@@ -124,7 +124,7 @@ def run_harvester(sources: List[str] = None):
     all_issues = []
     
     with progress:
-        with ThreadPoolExecutor(max_workers=10) as executor:
+        with ThreadPoolExecutor(max_workers=5) as executor:
             futures = {executor.submit(process_category, cat, sources): cat for cat, sources in categories_to_fetch.items()}
             
             for future in as_completed(futures):

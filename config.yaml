@@ -6,58 +6,72 @@ project:
 categories:
   argentina:
     display_name: "Argentina"
-
     interests: "Economía argentina, política, cultura, deportes, geopolítica. "
     feeds:
-      - {name: "TN", url: "https://tn.com.ar/rss.xml"}
-      - {name: "La Nacion", url: "https://www.lanacion.com.ar/arc/outboundfeeds/rss/?outputType=xml"}
-      - {name: "Perfil", url: "https://www.perfil.com/feed"}
-      - {name: "Ambito Financiero", url: "https://www.ambito.com/rss/home.xml"}
-      - {name: "La Política Online", url: "https://www.lapoliticaonline.com/files/rss/ultimasnoticias.xml"}
-      - {name: "Chequeado", url: "https://chequeado.com/feed/"}
-      - {name: "Cenital", url: "https://cenital.com/feed/"}
-      - {name: "iProfesional", url: "https://www.iprofesional.com/rss/home"}
+      - {name: "TN", rss: "https://tn.com.ar/rss.xml", web: "https://tn.com.ar"}
+      - {name: "La Nacion", rss: "https://www.lanacion.com.ar/arc/outboundfeeds/rss/?outputType=xml"}
+      - {name: "Perfil", rss: "https://www.perfil.com/feed"}
+      - {name: "Ambito Financiero", rss: "https://www.ambito.com/rss/home.xml"}
+      - {name: "La Política Online", rss: "https://www.lapoliticaonline.com/files/rss/ultimasnoticias.xml"}
+      - {name: "Chequeado", rss: "https://chequeado.com/feed/"}
+      - {name: "Cenital", rss: "https://cenital.com/feed/"}
+      - {name: "iProfesional", rss: "https://www.iprofesional.com/rss/home"}
+      - {name: "Infobae", web: "https://www.infobae.com/"}
+      - {name: "Página/12", web: "https://www.pagina12.com.ar/"}
+      - {name: "Clarín", web: "https://www.clarin.com/"}
 
   world_news:
     display_name: "Mundo"
 
     interests: "Geopolitics, elections, significant global events, wars, financial markets."
     feeds:
-      - {name: "BBC World", url: "http://feeds.bbci.co.uk/news/world/rss.xml"}
-      - {name: "The Guardian", url: "https://www.theguardian.com/world/rss"}
-      - {name: "Le Monde (FR)", url: "https://www.lemonde.fr/international/rss_full.xml"}
-      - {name: "Al Jazeera", url: "https://www.aljazeera.com/xml/rss/all.xml"}
-      - {name: "DW News", url: "https://rss.dw.com/xml/rss-en-all"}
-      - {name: "France 24", url: "https://www.france24.com/en/rss"}
+      - {name: "BBC World", rss: "http://feeds.bbci.co.uk/news/world/rss.xml"}
+      - {name: "The Guardian", rss: "https://www.theguardian.com/world/rss"}
+      - {name: "Le Monde (FR)", rss: "https://www.lemonde.fr/international/rss_full.xml"}
+      - {name: "Al Jazeera", rss: "https://www.aljazeera.com/xml/rss/all.xml"}
+      - {name: "DW News", rss: "https://rss.dw.com/xml/rss-en-all"}
+      - {name: "France 24", rss: "https://www.france24.com/en/rss"}
+      - {name: "AP News", web: "https://apnews.com/world-news"}
+      - {name: "The Intercept", rss: "https://theintercept.com/feed/?lang=en"}
+      - {name: "Visual Capitalist", rss: "https://www.visualcapitalist.com/feed/"}
 
   technology:
     display_name: "Tecnología"
 
     interests: "Artificial intelligence, hardware, programming, tech startups, crypto, quantum computing, space exploration, biotechnology, robotics, augmented reality, 3D printing, nanotechnology."
     feeds:
-      - {name: "Slashdot", url: "http://rss.slashdot.org/Slashdot/slashdotMain"}
-      - {name: "HackerNews", url: "https://news.ycombinator.com/rss"}
-      - {name: "TechMeme", url: "https://www.techmeme.com/feed.xml"}
-      - {name: "HackerNoon", url: "https://hackernoon.com/feed"}
-      - {name: "The Verge", url: "https://www.theverge.com/rss/index.xml"}
-      - {name: "TechCrunch", url: "https://techcrunch.com/feed/"}
-      - {name: "Ars Technica", url: "http://feeds.arstechnica.com/arstechnica/index"}
+      - {name: "Slashdot", rss: "http://rss.slashdot.org/Slashdot/slashdotMain", web: "https://slashdot.org"}
+      - {name: "HackerNews", rss: "https://news.ycombinator.com/rss"}
+      - {name: "TechMeme", rss: "https://www.techmeme.com/feed.xml"}
+      - {name: "HackerNoon", rss: "https://hackernoon.com/feed"}
+      - {name: "The Verge", rss: "https://www.theverge.com/rss/index.xml"}
+      - {name: "TechCrunch", rss: "https://techcrunch.com/feed/"}
+      - {name: "Ars Technica", rss: "http://feeds.arstechnica.com/arstechnica/index"}
+      - {name: "Rest of World", web: "https://restofworld.org/"}
+      - {name: "IEEE Spectrum", rss: "https://spectrum.ieee.org/rss/fulltext"}
+      - {name: "Wired", rss: "https://www.wired.com/feed/rss"}
 
   science:
     display_name: "Ciencia"
 
     interests: "Espacio, NASA, SpaceX, descubrimientos físicos, medicina avanzada, biotecnología."
     feeds:
-      - {name: "ScienceNews", url: "https://www.sciencenews.org/feed"}
-      - {name: "Phys.org", url: "https://phys.org/rss-feed/"}
-      - {name: "NASA Breaking", url: "https://www.nasa.gov/rss/dyn/breaking_news.rss"}
+      - {name: "ScienceNews", rss: "https://www.sciencenews.org/feed"}
+      - {name: "Phys.org", rss: "https://phys.org/rss-feed/"}
+      - {name: "NASA Breaking", rss: "https://www.nasa.gov/rss/dyn/breaking_news.rss"}
+      - {name: "Quanta Magazine", rss: "https://www.quantamagazine.org/feed/"}
+      - {name: "Scientific American", web: "https://www.scientificamerican.com/"}
+      - {name: "EurekAlert!", web: "https://www.eurekalert.org/"}
 
   business:
     display_name: "Negocios"
 
     interests: "Global market shifts, major corporate acquisitions, economic policy trends, crypto regulation."
     feeds:
-      - {name: "Investing.com", url: "https://www.investing.com/rss/news.rss"}
-      - {name: "CNBC", url: "https://www.cnbc.com/id/100003114/device/rss/rss.html"}
-      - {name: "Fortune", url: "https://fortune.com/feed"}
-      - {name: "Yahoo Finance", url: "https://finance.yahoo.com/news/rssindex"}
+      - {name: "Investing.com", rss: "https://www.investing.com/rss/news.rss"}
+      - {name: "CNBC", rss: "https://www.cnbc.com/id/100003114/device/rss/rss.html"}
+      - {name: "Fortune", rss: "https://fortune.com/feed"}
+      - {name: "Yahoo Finance", rss: "https://finance.yahoo.com/news/rssindex"}
+      - {name: "Reuters Business", web: "https://www.reuters.com/business/"}
+      - {name: "Quartz", rss: "https://qz.com/feed"}
+      - {name: "MarketWatch", rss: "http://feeds.marketwatch.com/marketwatch/topstories/"}
