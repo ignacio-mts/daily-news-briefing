@@ -13,6 +13,7 @@ import trafilatura
 
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.prompts import ChatPromptTemplate
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
@@ -48,8 +49,15 @@ async def fetch_page_markdown(url: str, timeout_ms: int = 15000) -> str:
 
 # --- LLM Link Extraction ---
 
+class ArticleLink(BaseModel):
+    title: str = Field(description="The title of the news article")
+    url: str = Field(description="The absolute URL of the news article")
+
+class ArticleList(BaseModel):
+    articles: List[ArticleLink] = Field(description="A list of news articles extracted from the page")
+
 def extract_news_links_with_llm(base_url: str, markdown_content: str) -> List[Dict[str, str]]:
-    """Uses Gemini Flash to extract article links from the markdown."""
+    """Uses Gemini Flash to extract article links from the markdown with structured output."""
     api_key = os.getenv("GOOGLE_API_KEY")
     if not api_key:
         logger.error("GOOGLE_API_KEY not set")
@@ -59,7 +67,7 @@ def extract_news_links_with_llm(base_url: str, markdown_content: str) -> List[Di
         model="gemini-2.5-flash",
         google_api_key=api_key,
         temperature=0.0
-    )
+    ).with_structured_output(ArticleList)
     
     prompt = ChatPromptTemplate.from_messages([
         ("system", "You are an expert news curator. Your task is to extract links to news articles from a website's homepage markdown."),
@@ -72,32 +80,15 @@ def extract_news_links_with_llm(base_url: str, markdown_content: str) -> List[Di
         
         Extract the title and the URL for each article you find. Make sure URLs are absolute. If a URL is relative (starts with /), append it to the Base URL.
         
-        Return the result as a raw JSON array of objects, where each object has "title" and "url" keys. No markdown formatting block around the JSON.
-        
-        Example output format:
-        [
-            {{"title": "SpaceX launches new rocket", "url": "https://example.com/spacex-launch"}},
-            {{"title": "Election results announced", "url": "https://example.com/politics/election"}}
-        ]
-        
         Content:
         {markdown_content}
         """)
     ])
     
     try:
-        response = llm.invoke(prompt.format_prompt(base_url=base_url, markdown_content=markdown_content[:60000]))
+        response: ArticleList = llm.invoke(prompt.format_prompt(base_url=base_url, markdown_content=markdown_content[:60000]))
         
-        # Clean up potential markdown blocks from LLM output
-        text = response.content.strip()
-        if text.startswith("```json"):
-            text = text[7:]
-        elif text.startswith("```"):
-            text = text[3:]
-        if text.endswith("```"):
-            text = text[:-3]
-            
-        links = json.loads(text.strip())
+        links = [{"title": article.title, "url": article.url} for article in response.articles]
         return links
     except Exception as e:
         logger.error(f"Failed to extract links with LLM: {e}")

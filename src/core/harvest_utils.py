@@ -103,7 +103,7 @@ def fetch_category_news(category: str, sources_override: Optional[List[Dict[str,
         'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
     }
 
-    import requests
+    from curl_cffi import requests
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     def fetch_rss_source(source: Dict[str, str]) -> Dict[str, Any]:
@@ -122,13 +122,19 @@ def fetch_category_news(category: str, sources_override: Optional[List[Dict[str,
             "web_url": source_web 
         }
         
-        if not source_rss:
+        # Web only -> handle immediately as fallback queue
+        if not source_rss and source_web:
             result["needs_fallback"] = True
+            return result
+            
+        # No feed configured at all
+        if not source_rss and not source_web:
+            result["error"] = "No valid 'rss' or 'web' endpoints configured for this source."
             return result
             
         try:
             logger.debug(f"Attempting RSS fetch for {source_name} ({source_rss})")
-            response = requests.get(source_rss, headers=HEADERS, timeout=15)
+            response = requests.get(source_rss, headers=HEADERS, timeout=15, impersonate="chrome")
             response.raise_for_status()
             feed_content = response.content
             
@@ -146,7 +152,7 @@ def fetch_category_news(category: str, sources_override: Optional[List[Dict[str,
                     
                     if link:
                         try:
-                            response = requests.get(link, headers=HEADERS, timeout=20) 
+                            response = requests.get(link, headers=HEADERS, timeout=20, impersonate="chrome") 
                             if response.status_code == 200:
                                 downloaded = response.text
                                 content_full = trafilatura.extract(downloaded) or ""
@@ -170,7 +176,7 @@ def fetch_category_news(category: str, sources_override: Optional[List[Dict[str,
             result["error"] = f"RSS Failed: {e}"
             logger.debug(f"Failed to fetch RSS for {source_name}: {e}")
             
-        if result["count"] == 0:
+        if result["count"] == 0 and source_web:
             result["needs_fallback"] = True
             
         return result
@@ -180,8 +186,6 @@ def fetch_category_news(category: str, sources_override: Optional[List[Dict[str,
         source_web = result_obj["web_url"]
         
         if not source_web:
-            if not result_obj["error"]:
-                 result_obj["error"] = "No valid 'rss' or 'web' endpoints configured for this source."
             return result_obj
             
         try:
@@ -218,10 +222,10 @@ def fetch_category_news(category: str, sources_override: Optional[List[Dict[str,
             except Exception as exc:
                 logger.error(f"RSS thread generated an exception: {exc}")
 
-    # Wave 2: Throttled Web Fallback Harvesting (Max 4 workers)
+    # Wave 2: Throttled Web Fallback Harvesting (Max 2 workers)
     if fallback_queue:
         logger.debug(f"{len(fallback_queue)} sources require web fallback.")
-        with ThreadPoolExecutor(max_workers=4) as executor:
+        with ThreadPoolExecutor(max_workers=2) as executor:
             future_to_fallback = {executor.submit(fetch_web_source, res_obj): res_obj for res_obj in fallback_queue}
             for future in as_completed(future_to_fallback):
                 try:

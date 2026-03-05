@@ -57,7 +57,7 @@ categories:
     interests: "Espacio, NASA, SpaceX, descubrimientos físicos, medicina avanzada, biotecnología."
     feeds:
       - {name: "ScienceNews", rss: "https://www.sciencenews.org/feed"}
-      - {name: "Phys.org", rss: "https://phys.org/rss-feed/"}
+      - {name: "Phys.org", rss: "https://phys.org/rss-feed/", web: "https://phys.org/"}
       - {name: "NASA Breaking", rss: "https://www.nasa.gov/rss/dyn/breaking_news.rss"}
       - {name: "Quanta Magazine", rss: "https://www.quantamagazine.org/feed/"}
       - {name: "Scientific American", web: "https://www.scientificamerican.com/"}

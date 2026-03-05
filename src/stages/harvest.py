@@ -22,6 +22,7 @@ logging.basicConfig(
     handlers=[RichHandler(rich_tracebacks=True, markup=True)]
 )
 logger = logging.getLogger("news_briefing")
+logging.getLogger("trafilatura").setLevel(logging.CRITICAL)
 console = Console()
 
 def run_harvester(sources: List[str] = None):
