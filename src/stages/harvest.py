@@ -9,10 +9,11 @@ from rich.logging import RichHandler
 from rich.panel import Panel
 from rich.table import Table
 from rich.progress import Progress, MofNCompleteColumn, TimeElapsedColumn, SpinnerColumn, TextColumn, BarColumn
+from rich.live import Live
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List
 
-from src.core.harvest_utils import fetch_category_news, load_config
+from src.core.harvest_utils import fetch_source, fetch_category_news, load_config
 
 # Configure rich logging
 logging.basicConfig(
@@ -78,79 +79,112 @@ def run_harvester(sources: List[str] = None):
         console.print("[bold red]No RSS sources found to harvest![/bold red]")
         return None
 
-    # Group back by category for threaded execution
-    categories_to_fetch = {}
-    for item in all_sources:
-        cat = item["category"]
-        if cat not in categories_to_fetch:
-            categories_to_fetch[cat] = []
-        categories_to_fetch[cat].append(item["source_config"])
+    console.print(f"Harvesting {total_sources} sources in parallel...")
 
-    console.print(f"Harvesting {total_sources} sources from {len(categories_to_fetch)} categories...")
+    # State tracking
+    sources_state = {
+        item["source_config"]["name"]: {
+            "status": "pending",
+            "count": 0,
+            "error": None,
+            "category": item["category"],
+            "category_display": categories_config.get(item["category"], {}).get("display_name", item["category"])
+        }
+        for item in all_sources
+    }
 
-    # Define progress layout
-    progress = Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        MofNCompleteColumn(),
-        TimeElapsedColumn(),
-        console=console,
-        expand=True
-    )
+    def generate_table():
+        table = Table(title="Live Harvest Status")
+        table.add_column("Category", style="cyan")
+        table.add_column("Source", style="yellow")
+        table.add_column("Status", style="white")
+        table.add_column("Count/Error", style="magenta")
 
-    overall_task = progress.add_task("[bold green]Harvesting...", total=total_sources)
-    def process_category(category, specific_sources):
-        display_name = categories_config.get(category, {}).get("display_name", category)
+        # Sort by category_display, then source name for consistent view
+        sorted_sources = sorted(all_sources, key=lambda x: (categories_config.get(x["category"], {}).get("display_name", x["category"]), x["source_config"]["name"]))
         
-        def on_source_done(source_name, count, error_msg=None):
-             progress.advance(overall_task)
-             if error_msg:
-                 short_err = (error_msg[:50] + '...') if len(error_msg) > 50 else error_msg
-                 progress.console.print(f"[red]❌ {source_name}[/red] ({display_name}): {short_err}")
-             else:
-                 progress.console.print(f"[green]✅ {source_name}[/green] ({display_name}): [bold]{count}[/bold] articles")
-        
-        try:
-            results = fetch_category_news(category, sources_override=specific_sources, on_progress=on_source_done)
-            count = sum(r['count'] for r in results)
-            return category, count, results
-        except Exception as e:
-            logger.error(f"Failed to harvest {category}: {e}")
-            return category, 0, []
+        for item in sorted_sources:
+            name = item["source_config"]["name"]
+            st = sources_state[name]
+            
+            status_text = ""
+            if st["status"] == "pending":
+                status_text = "[dim]Pending...[/dim]"
+            elif st["status"] == "fetching":
+                status_text = "[blue]Fetching...[/blue]"
+            elif st["status"] == "done":
+                status_text = "[green]✅ Done[/green]"
+            elif st["status"] == "error":
+                status_text = "[red]❌ Error[/red]"
+                
+            info_text = ""
+            if st["status"] == "done":
+                info_text = f"[bold]{st['count']}[/bold] articles"
+            elif st["status"] == "error":
+                short_err = (st['error'][:50] + '...') if len(st['error']) > 50 else st['error']
+                info_text = f"[red]{short_err}[/red]"
+                
+            table.add_row(st["category_display"], name, status_text, info_text)
+            
+        return table
 
     # Run in parallel
     total_articles = 0
     results_map = {}
     all_issues = []
     
-    with progress:
-        with ThreadPoolExecutor(max_workers=5) as executor:
-            futures = {executor.submit(process_category, cat, sources): cat for cat, sources in categories_to_fetch.items()}
-            
-            for future in as_completed(futures):
-                cat, count, res_list = future.result()
-                total_articles += count
-                results_map[cat] = count
+    with Live(generate_table(), refresh_per_second=4, console=console) as live:
+        with ThreadPoolExecutor(max_workers=50) as executor:
+            futures = {}
+            for item in all_sources:
+                name = item["source_config"]["name"]
+                sources_state[name]["status"] = "fetching"
+                future = executor.submit(fetch_source, item["category"], item["source_config"])
+                futures[future] = item
                 
-                # Collect issues
-                for r in res_list:
-                    # Feed errors
-                    if r.get('error'):
+            # Initial update to show everything as fetching
+            live.update(generate_table())
+                
+            for future in as_completed(futures):
+                item = futures[future]
+                name = item["source_config"]["name"]
+                cat = item["category"]
+                
+                try:
+                    res = future.result()
+                    sources_state[name]["count"] = res.get("count", 0)
+                    if res.get("error"):
+                        sources_state[name]["status"] = "error"
+                        sources_state[name]["error"] = res["error"]
                         all_issues.append({
-                            "category": categories_config.get(cat, {}).get("display_name", cat),
-                            "source": r['source'],
-                            "error": r['error']
+                            "category": sources_state[name]["category_display"],
+                            "source": name,
+                            "error": res["error"]
                         })
+                    else:
+                        sources_state[name]["status"] = "done"
+                        
+                    total_articles += res.get("count", 0)
+                    results_map[cat] = results_map.get(cat, 0) + res.get("count", 0)
                     
-                    # Article errors
-                    if r.get('article_errors'):
-                        for ae in r['article_errors']:
+                    if res.get('article_errors'):
+                        for ae in res['article_errors']:
                             all_issues.append({
-                                "category": categories_config.get(cat, {}).get("display_name", cat),
-                                "source": r['source'],
+                                "category": sources_state[name]["category_display"],
+                                "source": name,
                                 "error": ae
                             })
+                            
+                except Exception as e:
+                    sources_state[name]["status"] = "error"
+                    sources_state[name]["error"] = str(e)
+                    all_issues.append({
+                        "category": sources_state[name]["category_display"],
+                        "source": name,
+                        "error": str(e)
+                    })
+                    
+                live.update(generate_table())
 
     # Summary Table
     table = Table(title="Harvest Summary")

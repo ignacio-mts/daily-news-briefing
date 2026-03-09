@@ -7,6 +7,8 @@ from dotenv import load_dotenv
 
 from rich.console import Console
 from rich.panel import Panel
+from rich.table import Table
+from rich.live import Live
 
 from src.core.llm_editor import LLMEditor, BriefingItem
 from src.core.llm_cluster_maker import load_all_articles, NewsCluster, SelectedStory
@@ -72,7 +74,8 @@ def run_redact(target_dir: str = None):
     from src.core.llm_cluster_maker import LLMClusterMaker
     curator = LLMClusterMaker()
     
-    console.rule("[bold cyan]Step 4: Writing Briefing[/bold cyan]")
+    total_to_write = len(selected_stories)
+    console.rule(f"[bold cyan]Step 4: Writing Briefing ({total_to_write} stories)[/bold cyan]")
     
     final_content = {}
     
@@ -83,37 +86,90 @@ def run_redact(target_dir: str = None):
     for cat in project_order:
         final_content[cat] = []
         
-    total_to_write = len(selected_stories)
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    def _write_single_story(arg):
-        i, sel_story = arg
+    # State tracking
+    stories_state = {
+        i: {
+            "status": "pending",
+            "category": sel_story.category,
+            "topic": next((c.topic_summary[:60] + "..." for c in clusters if c.id == sel_story.cluster_id), "Unknown"),
+            "cluster_id": sel_story.cluster_id,
+            "error": None,
+            "briefing_item": None,
+            "sel_story": sel_story
+        }
+        for i, sel_story in enumerate(selected_stories)
+    }
+
+    def generate_table():
+        table = Table(title="Live Redaction Status")
+        table.add_column("#", justify="right", style="dim")
+        table.add_column("Category", style="cyan")
+        table.add_column("Topic", style="yellow")
+        table.add_column("Status", style="white")
+
+        for i in range(total_to_write):
+            st = stories_state[i]
+            
+            status_text = ""
+            if st["status"] == "pending":
+                status_text = "[dim]Pending...[/dim]"
+            elif st["status"] == "writing":
+                status_text = "[blue]Writing...[/blue]"
+            elif st["status"] == "done":
+                status_text = "[green]✅ Done[/green]"
+            elif st["status"] == "error":
+                status_text = f"[red]❌ Error: {st['error'][:30]}...[/red]"
+                
+            table.add_row(str(i+1), st["category"], st["topic"], status_text)
+            
+        return table
+
+    def _write_single_story(i):
+        st = stories_state[i]
+        sel_story = st["sel_story"]
         cluster = next((c for c in clusters if c.id == sel_story.cluster_id), None)
         if not cluster:
-            return None
+            st["status"] = "error"
+            st["error"] = "Cluster not found"
+            return i
             
         cluster_arts = curator.get_articles_for_cluster(cluster, articles)
-        display_category = sel_story.category
-        
-        console.print(f"  • Writing story {i+1}/{total_to_write} ([magenta]{display_category}[/magenta]): {cluster.topic_summary[:60]}...")
         
         try:
             briefing_item = editor.write_story(cluster_arts, language=language)
-            return display_category, briefing_item
+            st["briefing_item"] = briefing_item
+            st["status"] = "done"
         except Exception as e:
             logger.error(f"Error writing story for {sel_story.cluster_id}: {e}")
-            return None
+            st["status"] = "error"
+            st["error"] = str(e)
+            
+        return i
 
-    # Use max_workers=5 and executor.map to guarantee results are returned in original input order
-    with ThreadPoolExecutor(max_workers=5) as executor:
-        results = list(executor.map(_write_single_story, enumerate(selected_stories)))
-        
-    for res in results:
-        if res:
-            display_category, briefing_item = res
+    with Live(generate_table(), refresh_per_second=4, console=console) as live:
+        with ThreadPoolExecutor(max_workers=15) as executor:
+            futures = {}
+            for i in range(total_to_write):
+                stories_state[i]["status"] = "writing"
+                future = executor.submit(_write_single_story, i)
+                futures[future] = i
+                
+            live.update(generate_table())
+                
+            for future in as_completed(futures):
+                future.result() # This updates the state dict
+                live.update(generate_table())
+                
+    # Reconstruct results in original order
+    for i in range(total_to_write):
+        st = stories_state[i]
+        if st["briefing_item"]:
+            display_category = st["category"]
             if display_category not in final_content:
                 final_content[display_category] = []
-            final_content[display_category].append(briefing_item)
+            final_content[display_category].append(st["briefing_item"])
 
     # Save Redactions state
     output_path = os.path.join(target_dir, "redactions.json")

@@ -7,6 +7,11 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import PydanticOutputParser
 import time
+import numpy as np
+import random
+import concurrent.futures
+from sentence_transformers import SentenceTransformer
+from sklearn.cluster import AgglomerativeClustering
 from rich.console import Console as RichConsole
 from rich.table import Table
 from rich.panel import Panel
@@ -61,7 +66,7 @@ def load_all_articles(base_path: str) -> List[Dict[str, Any]]:
     return articles
 
 class LLMClusterMaker:
-    def __init__(self, model_name: str = "gemini-flash-latest"):
+    def __init__(self, model_name: str = "gemini-flash-latest", embedding_model_name: str = "paraphrase-multilingual-MiniLM-L12-v2"):
         api_key = os.getenv("GOOGLE_API_KEY")
         if not api_key:
             raise ValueError("GOOGLE_API_KEY not set")
@@ -71,9 +76,8 @@ class LLMClusterMaker:
             google_api_key=api_key,
             temperature=0.0
         )
-
-    import time
-    import random
+        # Use a lightweight local embedding model to avoid API rate limits and 404 errors
+        self.embeddings_model = SentenceTransformer(embedding_model_name, device="cpu")
 
     def _retry_with_backoff(self, func, **kwargs):
         max_retries = 5
@@ -93,13 +97,60 @@ class LLMClusterMaker:
                     raise e
         raise Exception("Max retries exceeded for rate limit.")
 
-    def cluster_articles(self, articles: List[Dict[str, Any]], console: Optional["RichConsole"] = None) -> List[NewsCluster]:
-        """Clusters articles into stories using LLM, batched to avoid rate limits."""
+    def _get_cluster_summary(self, articles: List[Dict[str, Any]]) -> str:
+        """Asks the LLM to generate a single-sentence topic summary for a cluster of articles."""
+        class SingleClusterSummary(BaseModel):
+            topic_summary: str = Field(description="Brief 1-sentence summary of what these articles are about")
+            
+        parser = PydanticOutputParser(pydantic_object=SingleClusterSummary)
+        prompt = ChatPromptTemplate.from_messages([
+            ("system", "You are an expert News Editor. Your task is to write a single-sentence topic summary that describes exactly what event or topic these articles all share in common. Provide ONLY the summary and nothing else."),
+            ("user", """Here are the articles:
+            {articles_text}
+            
+            {format_instructions}
+            """)
+        ])
+        
+        articles_input = []
+        for a in articles:
+            summary = a.get("summary", "")[:200]
+            articles_input.append(f"Title: {a.get('title')}\\nSummary: {summary}\\n")
+            
+        articles_text = "\\n---\\n".join(articles_input)
+        
+        try:
+           result = self._retry_with_backoff(
+               (prompt | self.llm | parser).invoke,
+               input={
+                   "articles_text": articles_text,
+                   "format_instructions": parser.get_format_instructions()
+               }
+           )
+           return result.topic_summary
+        except Exception as e:
+           logger.error(f"Failed to generate summary for cluster: {e}")
+           # Fallback summary
+           return articles[0].get("title", "Unknown Event")
+
+    def cluster_articles(self, articles: List[Dict[str, Any]], strategy: str = "local_embeddings", console: Optional["RichConsole"] = None) -> List[NewsCluster]:
+        """Routes cluster article execution based on the chosen strategy."""
+        
+        if strategy == "local_embeddings":
+            return self._cluster_articles_local_embeddings(articles, console)
+        elif strategy == "llm":
+            return self._cluster_articles_llm(articles, console)
+        else:
+            if console:
+                console.print(f"[bold red]Unknown clustering strategy '{strategy}'. Defaulting to local_embeddings.[/bold red]")
+            return self._cluster_articles_local_embeddings(articles, console)
+            
+    def _cluster_articles_llm(self, articles: List[Dict[str, Any]], console: Optional["RichConsole"] = None) -> List[NewsCluster]:
+        """Clusters articles into stories using LLM chunking, batched to avoid context limits."""
         if not articles:
             return []
 
-        BATCH_SIZE = 40
-        COOLDOWN_SECS = 10
+        BATCH_SIZE = 150
         all_clusters = []
         
         parser = PydanticOutputParser(pydantic_object=ClusterList)
@@ -119,18 +170,18 @@ class LLMClusterMaker:
         # Chunk articles
         chunks = [articles[i:i + BATCH_SIZE] for i in range(0, len(articles), BATCH_SIZE)]
         
-        logger.info(f"Clustering {len(articles)} articles in {len(chunks)} batches...")
+        logger.info(f"Clustering {len(articles)} articles using 'llm' strategy in {len(chunks)} batches...")
         if console:
-            console.print(f"[bold cyan]  📦 Clustering [yellow]{len(articles)}[/yellow] articles across [yellow]{len(chunks)}[/yellow] batch(es) of up to {BATCH_SIZE} each.[/bold cyan]")
+            console.print(f"[bold cyan]  📦 LLM Clustering [yellow]{len(articles)}[/yellow] articles across [yellow]{len(chunks)}[/yellow] batch(es) of up to {BATCH_SIZE} each.[/bold cyan]")
         
         for i, chunk in enumerate(chunks):
             articles_input = []
             for a in chunk:
                 summary = a.get("summary", "")[:200]
                 category = a.get("category", "general")
-                articles_input.append(f"ID: {a['temp_id']}\nCategory: {category}\nTitle: {a.get('title')}\nSource: {a.get('source')}\nSummary: {summary}\n")
+                articles_input.append(f"ID: {a['temp_id']}\\nCategory: {category}\\nTitle: {a.get('title')}\\nSource: {a.get('source')}\\nSummary: {summary}\\n")
             
-            articles_text = "\n---\n".join(articles_input)
+            articles_text = "\\n---\\n".join(articles_input)
 
             if console:
                 console.rule(f"[bold cyan]Batch {i+1}/{len(chunks)}[/bold cyan] — {len(chunk)} articles")
@@ -165,31 +216,144 @@ class LLMClusterMaker:
                 if console:
                     console.print(f"  [bold red]❌ Batch {i+1} failed:[/bold red] {e}")
 
-            # Cooldown between batches (skip after the last one)
-            if i < len(chunks) - 1:
-                if console:
-                    with Progress(
-                        SpinnerColumn(),
-                        TextColumn("[cyan]  ⏳ Cooldown before next batch..."),
-                        BarColumn(),
-                        TextColumn("[cyan]{task.completed}s / {task.total}s"),
-                        transient=True,
-                        console=console,
-                    ) as progress:
-                        task = progress.add_task("", total=COOLDOWN_SECS)
-                        for _ in range(COOLDOWN_SECS):
-                            time.sleep(1)
-                            progress.advance(task)
-                else:
-                    time.sleep(COOLDOWN_SECS)
-                
         # Sanitize IDs to 4-digit format sequentially
         for idx, cluster in enumerate(all_clusters, start=1):
             cluster.id = f"{idx:04d}"
 
         if console:
-            console.rule("[bold green]Clustering Complete[/bold green]")
+            console.rule("[bold green]LLM Clustering Complete[/bold green]")
             console.print(f"  🎉 Total clusters found: [bold green]{len(all_clusters)}[/bold green]")
+            
+        return all_clusters
+
+    def _cluster_articles_local_embeddings(self, articles: List[Dict[str, Any]], console: Optional["RichConsole"] = None) -> List[NewsCluster]:
+        """Clusters articles using Vector Embeddings and structural clustering."""
+        if not articles:
+            return []
+
+        all_clusters = []
+        
+        if console:
+            console.print(f"[bold cyan]  🧠 Preparing [yellow]{len(articles)}[/yellow] articles for Structural Clustering...[/bold cyan]")
+            
+        # Group articles by category first to prevent cross-category merging
+        articles_by_category = {}
+        for a in articles:
+            cat = a.get("category", "general")
+            if cat not in articles_by_category:
+                articles_by_category[cat] = []
+            articles_by_category[cat].append(a)
+            
+        for category, cat_articles in articles_by_category.items():
+            if not cat_articles:
+                continue
+                
+            logger.info(f"Clustering {len(cat_articles)} articles in category '{category}'...")
+            if console:
+                console.rule(f"[bold cyan]Category: {category}[/bold cyan] — {len(cat_articles)} articles")
+            
+            # 1. Embeddings Generation
+            texts_to_embed = []
+            for a in cat_articles:
+                # Combine title and a bit of the summary for the embedding text
+                text = f"{a.get('title', '')}. {a.get('summary', '')[:200]}"
+                texts_to_embed.append(text)
+                
+            if console:
+                with console.status(f"[bold green]  📈 Generating local embeddings for {len(cat_articles)} articles...[/bold green]"):
+                    embeddings = self.embeddings_model.encode(texts_to_embed)
+            else:
+                embeddings = self.embeddings_model.encode(texts_to_embed)
+                
+            # 2. Mathematical Clustering
+            if console:
+                with console.status(f"[bold green]  🧮 Running Agglomerative Clustering...[/bold green]"):
+                    # Use cosine distance. Distance threshold of 0.3 means similarity > 0.7 are grouped. 
+                    # Tweak `distance_threshold` to make clusters tighter (lower number) or looser (higher number)
+                    clustering = AgglomerativeClustering(
+                        n_clusters=None,
+                        metric="cosine",
+                        linkage="average",
+                        distance_threshold=0.30 
+                    )
+                    labels = clustering.fit_predict(np.array(embeddings))
+            else:
+                clustering = AgglomerativeClustering(
+                    n_clusters=None,
+                    metric="cosine",
+                    linkage="average",
+                    distance_threshold=0.30 
+                )
+                labels = clustering.fit_predict(np.array(embeddings))
+                
+            # Group articles by their predicted cluster label
+            clusters_dict = {}
+            for idx, label in enumerate(labels):
+                if label not in clusters_dict:
+                    clusters_dict[label] = []
+                clusters_dict[label].append(cat_articles[idx])
+                
+            if console:
+                 console.print(f"  ✅ Mathematical clustering found [green]{len(clusters_dict)}[/green] distinct groups.")
+                 
+            # 3. LLM Naming (Get summaries for the clusters)
+            if console:
+                with console.status(f"[bold green]  🤖 Generating topic summaries using LLM concurrently...[/bold green]"):
+                    # Parallelize LLM calls for summarizing
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
+                        future_to_label = {
+                            executor.submit(self._get_cluster_summary, cluster_arts): (label, cluster_arts)
+                            for label, cluster_arts in clusters_dict.items()
+                        }
+                        
+                        for future in concurrent.futures.as_completed(future_to_label):
+                            label, cluster_arts = future_to_label[future]
+                            art_ids = [a['temp_id'] for a in cluster_arts]
+                            try:
+                                summary = future.result()
+                            except Exception as exc:
+                                logger.error(f"Cluster summary generated an exception: {exc}")
+                                summary = cluster_arts[0].get("title", "Unknown Event")
+                                
+                            nc = NewsCluster(
+                                id="TEMP", # Will be sequentially assigned at the end
+                                topic_summary=summary,
+                                article_ids=art_ids
+                            )
+                            all_clusters.append(nc)
+                            
+                            if console:
+                                console.print(f"     [dim]• {summary[:80]} ({len(art_ids)} articles)[/dim]")
+            else:
+                 with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
+                    future_to_label = {
+                        executor.submit(self._get_cluster_summary, cluster_arts): (label, cluster_arts)
+                        for label, cluster_arts in clusters_dict.items()
+                    }
+                    
+                    for future in concurrent.futures.as_completed(future_to_label):
+                        label, cluster_arts = future_to_label[future]
+                        art_ids = [a['temp_id'] for a in cluster_arts]
+                        try:
+                            summary = future.result()
+                        except Exception as exc:
+                            logger.error(f"Cluster summary generated an exception: {exc}")
+                            summary = cluster_arts[0].get("title", "Unknown Event")
+                            
+                        nc = NewsCluster(
+                            id="TEMP",
+                            topic_summary=summary,
+                            article_ids=art_ids
+                        )
+                        all_clusters.append(nc)
+                
+        # 4. Sanitize IDs to 4-digit format sequentially across ALL categories
+        for idx, cluster in enumerate(all_clusters, start=1):
+            cluster.id = f"{idx:04d}"
+
+        if console:
+            console.rule("[bold green]Local Embedding Clustering Complete[/bold green]")
+            console.print(f"  🎉 Total structural clusters found: [bold green]{len(all_clusters)}[/bold green]")
             
         return all_clusters
 
@@ -200,22 +364,21 @@ class LLMClusterMaker:
         
         clusters_input = []
         for c in clusters:
-            clusters_input.append(f"ClusterID: {c.id}\nTopic: {c.topic_summary}\nArticle Count: {len(c.article_ids)}")
+            clusters_input.append(f"ClusterID: {c.id}\\nTopic: {c.topic_summary}\\nArticle Count: {len(c.article_ids)}")
             
-        clusters_text = "\n".join(clusters_input)
+        clusters_text = "\\n".join(clusters_input)
         interests_json = json.dumps(interests_map, indent=2, ensure_ascii=False)
         
         parser = PydanticOutputParser(pydantic_object=SelectionOutput)
         
         prompt = ChatPromptTemplate.from_messages([
             ("system", "You are an expert Editor-in-Chief. Your task is to select the most important stories for a daily briefing."),
-            ("user", """Here is a list of news clusters (stories) from multiple batches, so there may be DUPLICATES (same story appeared in different batches).
+            ("user", """Here is a list of news clusters (stories).
             
             Task:
-            1. Consolidate duplicates: If multiple clusters refer to the exact same event, treat them as one.
-            2. You MUST select EXACTLY {max_stories} stories total.
-            3. **Assign a Category**: For each selected story, assign it to one of the following categories based on its content: {categories_list}.
-            4. **Prioritize Interests**: Use the following interests map to decide what is important for each category:
+            1. You MUST select EXACTLY {max_stories} stories total from the provided list. If you are provided fewer than {max_stories} stories, return all of them.
+            2. **Assign a Category**: For each selected story, assign it to one of the following categories based on its content: {categories_list}.
+            3. **Prioritize Interests**: Use the following interests map to decide what is important for each category:
             {interests_json}
             
             Clusters:

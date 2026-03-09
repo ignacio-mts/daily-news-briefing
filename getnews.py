@@ -4,7 +4,7 @@ from rich.panel import Panel
 
 from src.stages.harvest import run_harvester
 from src.stages.cluster import run_cluster
-from src.stages.select import run_select
+from src.stages.select_stories import run_select
 from src.stages.redact import run_redact
 from src.stages.publish import run_publish
 
@@ -14,6 +14,7 @@ def main():
     parser = argparse.ArgumentParser(description="Run the entire News Briefing pipeline sequentially.")
     parser.add_argument("--dir", help="Path to raw_news directory to resume from a timestamp (skips harvest)")
     parser.add_argument("--test", action="store_true", help="Run in test mode (harvest only TN and Slashdot).")
+    parser.add_argument("--strategy", type=str, default="local_embeddings", choices=["local_embeddings", "llm"], help="The clustering strategy to use.")
     args = parser.parse_args()
 
     console.print(Panel("[bold magenta]News Briefing Pipeline Orchestrator[/bold magenta]", title="getnews.py"))
@@ -31,7 +32,7 @@ def main():
             return
 
     # Phase 2: Cluster
-    cluster_output = run_cluster(target_dir)
+    cluster_output = run_cluster(target_dir, args.strategy)
     if not cluster_output:
         console.print("[bold red]Pipeline stopped: Clustering failed.[/bold red]")
         return

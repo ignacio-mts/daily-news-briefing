@@ -20,7 +20,7 @@ def get_latest_harvest_dir():
     dirs.sort(key=os.path.getmtime, reverse=True)
     return dirs[0] if dirs else None
 
-def run_cluster(target_dir: str = None):
+def run_cluster(target_dir: str = None, strategy: str = "local_embeddings"):
     """
     Runs the clustering stage specifically.
     """
@@ -46,8 +46,8 @@ def run_cluster(target_dir: str = None):
     console.print(f"Loaded {len(articles)} articles from all categories.")
     
     # 2. Cluster Globally
-    console.rule("[bold cyan]Step 2: Clustering globally[/bold cyan]")
-    clusters = curator.cluster_articles(articles, console=console)
+    console.rule(f"[bold cyan]Step 2: Clustering globally (Strategy: {strategy})[/bold cyan]")
+    clusters = curator.cluster_articles(articles, strategy, console=console)
     
     console.print(f"Found [bold green]{len(clusters)}[/bold green] unique event clusters.")
     
@@ -63,11 +63,12 @@ def run_cluster(target_dir: str = None):
         console.print(f"[bold red]Failed to save clusters.json: {e}[/bold red]")
         return None
 
-    return output_path
+    return target_dir
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run the news clustering stage directly.")
     parser.add_argument("--dir", help="Path to raw_news directory (default: latest)")
+    parser.add_argument("--strategy", type=str, default="local_embeddings", choices=["local_embeddings", "llm"], help="The clustering strategy to use.")
     args = parser.parse_args()
     
-    run_cluster(args.dir)
+    run_cluster(args.dir, args.strategy)

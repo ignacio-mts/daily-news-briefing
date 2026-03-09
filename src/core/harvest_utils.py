@@ -75,6 +75,108 @@ def is_recent(entry_date: Optional[datetime]) -> bool:
     delta = now - entry_date
     return delta <= timedelta(hours=48)
 
+HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+}
+
+def fetch_source(category: str, source: Dict[str, str]) -> Dict[str, Any]:
+    """
+    Fetches news for a single source, handling RSS and Web Fallback.
+    """
+    from curl_cffi import requests
+    
+    source_name = source["name"]
+    source_rss = source.get("rss")
+    source_web = source.get("web")
+    if not source_rss and "url" in source:
+        source_rss = source["url"]
+        
+    result = {
+        "source": source_name,
+        "count": 0,
+        "error": None,
+        "article_errors": [],
+        "web_url": source_web,
+        "category": category
+    }
+    
+    # helper for web fallback
+    def _do_web_fallback(res_obj):
+        if not source_web:
+            return res_obj
+        try:
+            logger.debug(f"Using WEB Fallback for {source_name} ({source_web})")
+            articles = harvest_web_source(source_name, source_web)
+            
+            for article in articles:
+                save_single_article(category, source_name, article)
+                res_obj["count"] += 1
+                
+            if res_obj["count"] > 0:
+                res_obj["error"] = None # Clear previous error
+        except Exception as e:
+            res_obj["error"] = f"Web Fallback Failed: {e} (Previous error: {res_obj.get('error')})"
+            logger.debug(f"Error processing web fallback for {source_name}: {e}")
+        return res_obj
+    
+    # Web only -> handle immediately as fallback queue
+    if not source_rss and source_web:
+        return _do_web_fallback(result)
+        
+    # No feed configured at all
+    if not source_rss and not source_web:
+        result["error"] = "No valid 'rss' or 'web' endpoints configured for this source."
+        return result
+        
+    try:
+        logger.debug(f"Attempting RSS fetch for {source_name} ({source_rss})")
+        response = requests.get(source_rss, headers=HEADERS, timeout=15, impersonate="chrome")
+        response.raise_for_status()
+        feed_content = response.content
+        
+        feed = feedparser.parse(feed_content)
+        if feed.bozo:
+            logger.warning(f"Issues parsing feed {source_name}: {feed.bozo_exception}")
+
+        for entry in feed.entries:
+            published_str = entry.get("published", entry.get("updated", ""))
+            published_dt = dateparser.parse(published_str) if published_str else None
+            
+            if is_recent(published_dt):
+                link = entry.get("link", "")
+                content_full = ""
+                
+                if link:
+                    try:
+                        response = requests.get(link, headers=HEADERS, timeout=20, impersonate="chrome") 
+                        if response.status_code == 200:
+                            downloaded = response.text
+                            content_full = trafilatura.extract(downloaded) or ""
+                    except Exception as e:
+                        logger.debug(f"Failed to fetch content for {link}: {e}") 
+                        result["article_errors"].append(f"{link}: {str(e)}")
+                
+                article = {
+                    "title": entry.get("title", "No Title"),
+                    "url": link,
+                    "summary": entry.get("summary", ""),
+                    "published_date": published_dt.isoformat() if published_dt else None,
+                    "author": entry.get("author", ""),
+                    "content_full": content_full
+                }
+                
+                save_single_article(category, source_name, article)
+                result["count"] += 1
+                
+    except Exception as e:
+        result["error"] = f"RSS Failed: {e}"
+        logger.debug(f"Failed to fetch RSS for {source_name}: {e}")
+        
+    if result["count"] == 0 and source_web:
+        return _do_web_fallback(result)
+        
+    return result
+
 def fetch_category_news(category: str, sources_override: Optional[List[Dict[str, str]]] = None, on_progress: Optional[callable] = None) -> List[Dict[str, Any]]:
     """
     Fetches news for a specific category from configured RSS sources.
@@ -99,141 +201,19 @@ def fetch_category_news(category: str, sources_override: Optional[List[Dict[str,
     
     logger.debug(f"Fetching RSS news for category: {category} from {len(sources)} sources")
     
-    HEADERS = {
-        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-    }
-
-    from curl_cffi import requests
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    def fetch_rss_source(source: Dict[str, str]) -> Dict[str, Any]:
-        source_name = source["name"]
-        source_rss = source.get("rss")
-        source_web = source.get("web")
-        if not source_rss and "url" in source:
-            source_rss = source["url"]
-            
-        result = {
-            "source": source_name,
-            "count": 0,
-            "error": None,
-            "article_errors": [],
-            "needs_fallback": False,
-            "web_url": source_web 
-        }
-        
-        # Web only -> handle immediately as fallback queue
-        if not source_rss and source_web:
-            result["needs_fallback"] = True
-            return result
-            
-        # No feed configured at all
-        if not source_rss and not source_web:
-            result["error"] = "No valid 'rss' or 'web' endpoints configured for this source."
-            return result
-            
-        try:
-            logger.debug(f"Attempting RSS fetch for {source_name} ({source_rss})")
-            response = requests.get(source_rss, headers=HEADERS, timeout=15, impersonate="chrome")
-            response.raise_for_status()
-            feed_content = response.content
-            
-            feed = feedparser.parse(feed_content)
-            if feed.bozo:
-                logger.warning(f"Issues parsing feed {source_name}: {feed.bozo_exception}")
-
-            for entry in feed.entries:
-                published_str = entry.get("published", entry.get("updated", ""))
-                published_dt = dateparser.parse(published_str) if published_str else None
-                
-                if is_recent(published_dt):
-                    link = entry.get("link", "")
-                    content_full = ""
-                    
-                    if link:
-                        try:
-                            response = requests.get(link, headers=HEADERS, timeout=20, impersonate="chrome") 
-                            if response.status_code == 200:
-                                downloaded = response.text
-                                content_full = trafilatura.extract(downloaded) or ""
-                        except Exception as e:
-                            logger.debug(f"Failed to fetch content for {link}: {e}") 
-                            result["article_errors"].append(f"{link}: {str(e)}")
-                    
-                    article = {
-                        "title": entry.get("title", "No Title"),
-                        "url": link,
-                        "summary": entry.get("summary", ""),
-                        "published_date": published_dt.isoformat() if published_dt else None,
-                        "author": entry.get("author", ""),
-                        "content_full": content_full
-                    }
-                    
-                    save_single_article(category, source_name, article)
-                    result["count"] += 1
-                    
-        except Exception as e:
-            result["error"] = f"RSS Failed: {e}"
-            logger.debug(f"Failed to fetch RSS for {source_name}: {e}")
-            
-        if result["count"] == 0 and source_web:
-            result["needs_fallback"] = True
-            
-        return result
-
-    def fetch_web_source(result_obj: Dict[str, Any]) -> Dict[str, Any]:
-        source_name = result_obj["source"]
-        source_web = result_obj["web_url"]
-        
-        if not source_web:
-            return result_obj
-            
-        try:
-            logger.debug(f"Using WEB Fallback for {source_name} ({source_web})")
-            articles = harvest_web_source(source_name, source_web)
-            
-            for article in articles:
-                save_single_article(category, source_name, article)
-                result_obj["count"] += 1
-                
-            if result_obj["count"] > 0:
-                result_obj["error"] = None # Clear previous RSS error
-        except Exception as e:
-            result_obj["error"] = f"Web Fallback Failed: {e} (Previous error: {result_obj.get('error')})"
-            logger.debug(f"Error processing web fallback for {source_name}: {e}")
-            
-        return result_obj
-
     results = []
-    fallback_queue = []
 
-    # Wave 1: Unthrottled RSS Harvesting
-    with ThreadPoolExecutor() as executor:
-        future_to_source = {executor.submit(fetch_rss_source, src): src for src in sources}
+    with ThreadPoolExecutor(max_workers=50) as executor:
+        future_to_source = {executor.submit(fetch_source, category, src): src for src in sources}
         for future in as_completed(future_to_source):
             try:
                 res = future.result()
-                if res["needs_fallback"]:
-                    fallback_queue.append(res)
-                else:
-                    results.append(res)
-                    if on_progress:
-                        on_progress(res["source"], res["count"], res["error"])
+                results.append(res)
+                if on_progress:
+                    on_progress(res["source"], res["count"], res["error"])
             except Exception as exc:
-                logger.error(f"RSS thread generated an exception: {exc}")
-
-    # Wave 2: Throttled Web Fallback Harvesting (Max 2 workers)
-    if fallback_queue:
-        logger.debug(f"{len(fallback_queue)} sources require web fallback.")
-        with ThreadPoolExecutor(max_workers=2) as executor:
-            future_to_fallback = {executor.submit(fetch_web_source, res_obj): res_obj for res_obj in fallback_queue}
-            for future in as_completed(future_to_fallback):
-                try:
-                    res = future.result()
-                    results.append(res)
-                    if on_progress:
-                        on_progress(res["source"], res["count"], res["error"])
-                except Exception as exc:
-                    logger.error(f"Web fallback thread generated an exception: {exc}")
+                logger.error(f"Thread generated an exception: {exc}")
 
     return results
