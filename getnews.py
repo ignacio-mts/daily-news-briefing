@@ -9,6 +9,7 @@ from src.stages.select_stories import run_select
 from src.stages.redact import run_redact
 from src.stages.publish import run_publish
 from src.stages.make_audio import run_make_audio
+from src.stages.deliver import run_deliver
 
 console = Console()
 
@@ -68,6 +69,11 @@ def main():
     if not audio_output:
         console.print("[bold red]Pipeline stopped: Audio generation failed.[/bold red]")
         return
+
+    # Phase 6: Deliver
+    deliver_output = run_deliver(target_dir)
+    if not deliver_output:
+        console.print("[bold yellow]Warning: Email delivery failed — briefing files are in the workspace.[/bold yellow]")
 
     console.print("[bold green]Pipeline completed successfully![/bold green]")
 

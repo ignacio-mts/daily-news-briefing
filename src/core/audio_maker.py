@@ -1,5 +1,6 @@
 import os
 import re
+import subprocess
 import time
 import wave
 import logging
@@ -43,10 +44,11 @@ class AudioMaker:
         self.voice = voice
         self.system_instruction = system_instruction
 
-    def generate_audio(self, text: str, output_path: str) -> bool:
+    def generate_audio(self, text: str, output_path: str) -> str | None:
         """
-        Generates audio for the given text and saves it to a WAV file.
-        Returns True if successful, False otherwise.
+        Synthesizes audio for the given text, saves as WAV, converts to MP3,
+        deletes the WAV, and returns the MP3 path. Returns None on failure.
+        output_path should end in .wav.
         """
         chunks = self._split_into_chunks(text)
         logger.info(
@@ -63,11 +65,24 @@ class AudioMaker:
 
         if not all_pcm:
             logger.error("No audio data was generated.")
-            return False
+            return None
 
         self._save_wav(b"".join(all_pcm), output_path)
-        logger.info(f"Audio saved → {output_path}")
-        return True
+
+        # Convert WAV → MP3 (64kbps mono) and remove the WAV
+        mp3_path = output_path.replace(".wav", ".mp3")
+        try:
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", output_path, "-b:a", "64k", "-ac", "1", mp3_path],
+                check=True,
+                capture_output=True,
+            )
+            os.remove(output_path)
+            logger.info(f"Audio saved → {mp3_path}")
+            return mp3_path
+        except Exception as e:
+            logger.error(f"MP3 conversion failed (keeping WAV): {e}")
+            return output_path
 
     def _synthesize(self, text: str) -> bytes | None:
         """Calls the Gemini TTS API for a single text chunk and returns raw PCM bytes.

@@ -118,15 +118,15 @@ def run_make_audio(target_dir: str = None):
     output_path = os.path.join(target_dir, output_filename)
 
     console.print("[dim]Synthesizing audio — this may take a minute...[/dim]")
-    success = maker.generate_audio(radio_script, output_path)
+    result_path = maker.generate_audio(radio_script, output_path)
 
-    if success:
+    if result_path:
         console.print(Panel(
             f"[bold green]Audio Briefing Ready![/bold green]\n"
-            f"Path: [blue]{output_path}[/blue]",
+            f"Path: [blue]{result_path}[/blue]",
             title="Success"
         ))
-        return output_path
+        return result_path
     else:
         console.print("[bold red]Failed to generate the audio file.[/bold red]")
         return None

@@ -62,7 +62,7 @@ def run_publish(target_dir: str = None):
     output_filename = f"briefing_{ts_formatted}.pdf"
     output_path = os.path.join(target_dir, output_filename)
     
-    if publisher.generate_pdf(final_content, output_path):
+    if publisher.generate_pdf(final_content, output_path, folder_name=timestamp_str):
         console.print(Panel(f"[bold green]Briefing Ready![/bold green]\nPath: [blue]{output_path}[/blue]", title="Success"))
         return output_path
     else:
