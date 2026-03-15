@@ -1,4 +1,5 @@
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from rich.console import Console
 from rich.panel import Panel
 
@@ -50,14 +51,20 @@ def main():
         console.print("[bold red]Pipeline stopped: Redaction failed.[/bold red]")
         return
 
-    # Phase 5: Publish
-    publish_output = run_publish(target_dir)
+    # Phase 5 (parallel): Publish + Radio Script & Audio
+    console.print(Panel(
+        "[bold blue]Running Publish and Audio Generation in parallel...[/bold blue]",
+        title="News Briefing"
+    ))
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        future_publish = executor.submit(run_publish, target_dir)
+        future_audio = executor.submit(run_make_audio, target_dir)
+        publish_output = future_publish.result()
+        audio_output = future_audio.result()
+
     if not publish_output:
         console.print("[bold red]Pipeline stopped: Publishing failed.[/bold red]")
         return
-
-    # Phase 6: Make Audio
-    audio_output = run_make_audio(target_dir)
     if not audio_output:
         console.print("[bold red]Pipeline stopped: Audio generation failed.[/bold red]")
         return

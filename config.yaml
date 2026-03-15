@@ -3,6 +3,11 @@ project:
   global_max_stories: 25 # Total stories in the briefing
   category_order: ["argentina", "world_news", "technology", "science", "business"]
 
+tts:
+  model: "gemini-2.5-flash-preview-tts"
+  voice: "Charon"  # "Informative" male voice — best match for news anchor register
+  system_instruction: "Hablá en español rioplatense neutro, con el ritmo y la cadencia de un conductor de radio informativa de Buenos Aires. El tono es cálido, claro y profesional."
+
 categories:
   argentina:
     display_name: "Argentina"

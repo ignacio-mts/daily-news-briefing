@@ -1,97 +1,142 @@
 import os
+import re
+import time
+import wave
 import logging
-import soundfile as sf
-import numpy as np
-
-# Suppress some common torch/kokoro warnings if needed
-import warnings
-warnings.filterwarnings("ignore", category=UserWarning)
 
 logger = logging.getLogger("news_briefing")
 
+# Gemini TTS input limit per request. Larger chunks = fewer API calls.
+_MAX_CHUNK_CHARS = 4000
+_MAX_RETRIES = 4
+_RETRY_BASE_DELAY = 6  # seconds
+
+
 class AudioMaker:
     """
-    Handles local Text-To-Speech generation using the Kokoro model.
+    Handles Text-To-Speech generation using the Gemini TTS API.
+    Outputs a 24kHz mono 16-bit WAV file.
     """
-    def __init__(self, lang_code: str = 'e', voice: str = 'ef_dora'):
-        """
-        Initialize the Kokoro pipeline.
-        
-        lang_code: 'e' is used by Kokoro for Spanish (E is for Español).
-                   Wait, Kokoro documentation states 'e' = ES, 'f' = FR, etc.
-                   Let's ensure the pipeline is set up correctly for Spanish.
-        voice: The specific voice pack. 'es_ar' implies Spanish Argentinian.
-               Actually, in Kokoro v0.19+, Spanish voices are typically prefixed with 'e', e.g., 'em_alex' or 'ef_dora'.
-               Wait, let's look up the exact voice code for Argentinian. 
-               We will default to 'e' for the language and load 'es_ar' if it exists. 
-               Assuming the user wants Spanish Argentinian, we will try `es_something` or dynamically pass it.
-        """
-        # We only import Kokoro here so it doesn't slow down the rest of the app if audio isn't used
+
+    def __init__(
+        self,
+        model: str = "gemini-2.5-flash-preview-tts",
+        voice: str = "Charon",
+        system_instruction: str = (
+            "Hablá en español rioplatense neutro, con el ritmo y la cadencia "
+            "de un conductor de radio informativa de Buenos Aires. "
+            "El tono es cálido, claro y profesional."
+        ),
+    ):
+        api_key = os.getenv("GOOGLE_API_KEY")
+        if not api_key:
+            raise ValueError("GOOGLE_API_KEY not set")
+
         try:
-            from kokoro import KPipeline
+            from google import genai
+            self._client = genai.Client(api_key=api_key)
         except ImportError:
-            logger.error("Kokoro TTS is not installed. Please run: uv add kokoro soundfile")
+            logger.error("google-genai is not installed. Run: uv add google-genai")
             raise
 
-        logger.info(f"Initializing Kokoro TTS Pipeline (Language: {lang_code}). This may take a moment...")
-        # Kokoro v0.19+ uses 'e' for Spanish.
-        # 'a' = American English, 'b' = British, 'e' = Spanish, 'f' = French, 'h' = Hindi, etc.
-        self.pipeline = KPipeline(lang_code=lang_code)
-        self.default_voice = voice
+        self.model = model
+        self.voice = voice
+        self.system_instruction = system_instruction
 
-    def generate_audio(self, text: str, output_path: str, voice: str = None, speed: float = 1.0) -> bool:
+    def generate_audio(self, text: str, output_path: str) -> bool:
         """
         Generates audio for the given text and saves it to a WAV file.
-        
-        :param text: Text to synthesize.
-        :param output_path: Path to save the resulting .wav file.
-        :param voice: Voice tag to use (defaults to self.default_voice).
-        :param speed: Speed multiplier (1.0 is normal).
-        :return: True if successful, False otherwise.
+        Returns True if successful, False otherwise.
         """
-        v = voice or self.default_voice
-        logger.info(f"Generating audio to {output_path} using voice '{v}' at speed {speed}x...")
+        chunks = self._split_into_chunks(text)
+        logger.info(
+            f"Generating audio in {len(chunks)} chunk(s) "
+            f"(voice={self.voice}, model={self.model}) → {output_path}"
+        )
 
-        try:
-            # The pipeline returns a generator. We will consume it to get all audio segments.
-            generator = self.pipeline(
-                text, voice=v, # voicepack
-                speed=speed, split_pattern=r'\n+' # splits by paragraph
-            )
-            
-            audio_pieces = []
-            sample_rate = 24000 # Kokoro default sample rate
-            
-            for index, (gs, ps, audio) in enumerate(generator):
-                if audio is not None:
-                    audio_pieces.append(audio)
-            
-            if not audio_pieces:
-                logger.warning(f"No audio generated for text: {text[:50]}...")
-                return False
+        all_pcm: list[bytes] = []
+        for i, chunk in enumerate(chunks, 1):
+            logger.info(f"  Synthesizing chunk {i}/{len(chunks)} ({len(chunk)} chars)...")
+            pcm = self._synthesize(chunk)
+            if pcm:
+                all_pcm.append(pcm)
 
-            # Concatenate all generated numpy arrays
-            final_audio = np.concatenate(audio_pieces)
-            
-            # Save using soundfile
-            sf.write(output_path, final_audio, sample_rate)
-            logger.info(f"Audio successfully saved to {output_path}")
-            return True
-
-        except Exception as e:
-            logger.error(f"Failed to generate audio: {e}")
+        if not all_pcm:
+            logger.error("No audio data was generated.")
             return False
 
-if __name__ == "__main__":
-    # Simple test script
-    logging.basicConfig(level=logging.INFO)
-    print("Testing AudioMaker initialization and generation...")
-    # NOTE: We need the correct Rioplatense voice name. 
-    # Usually it's in the repo as something like 'em_jorge' or 'ef_dora' for ES, but let's test a basic English one first or standard ES if known.
-    # From Kokoro docs, 'e' is Spanish. We will just use 'e' for now. We might need to fetch the exact voice model name online.
-    try:
-        maker = AudioMaker(lang_code='e', voice='ef_dora') # placeholder voice
-        maker.generate_audio("Hola, esta es una prueba del generador de audio Kokoro. Espero que suene muy bien y realista.", "test_audio.wav")
-        print("Done! Check test_audio.wav")
-    except Exception as e:
-        print(f"Error: {e}")
+        self._save_wav(b"".join(all_pcm), output_path)
+        logger.info(f"Audio saved → {output_path}")
+        return True
+
+    def _synthesize(self, text: str) -> bytes | None:
+        """Calls the Gemini TTS API for a single text chunk and returns raw PCM bytes.
+        Retries on transient errors (500, 429) with exponential backoff.
+        """
+        from google.genai import types
+
+        # Gemini TTS doesn't support system_instruction in GenerateContentConfig;
+        # prepend the style prompt directly to the text contents instead.
+        styled_text = f"{self.system_instruction}\n\n{text}"
+
+        for attempt in range(_MAX_RETRIES):
+            try:
+                response = self._client.models.generate_content(
+                    model=self.model,
+                    contents=styled_text,
+                    config=types.GenerateContentConfig(
+                        response_modalities=["AUDIO"],
+                        speech_config=types.SpeechConfig(
+                            voice_config=types.VoiceConfig(
+                                prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                                    voice_name=self.voice
+                                )
+                            )
+                        ),
+                    ),
+                )
+                return response.candidates[0].content.parts[0].inline_data.data
+            except Exception as e:
+                err = str(e)
+                retryable = any(code in err for code in ("500", "429", "503", "INTERNAL", "RESOURCE_EXHAUSTED"))
+                if retryable and attempt < _MAX_RETRIES - 1:
+                    delay = _RETRY_BASE_DELAY * (2 ** attempt)
+                    logger.warning(f"TTS chunk failed ({err[:80]}...), retrying in {delay}s (attempt {attempt+1}/{_MAX_RETRIES})")
+                    time.sleep(delay)
+                else:
+                    logger.error(f"TTS synthesis failed for chunk: {e}")
+                    return None
+        return None
+
+    def _split_into_chunks(self, text: str) -> list[str]:
+        """
+        Splits text into chunks at paragraph boundaries,
+        grouping paragraphs until they approach _MAX_CHUNK_CHARS.
+        """
+        paragraphs = [p.strip() for p in re.split(r"\n\n+", text) if p.strip()]
+
+        chunks: list[str] = []
+        current: list[str] = []
+        current_len = 0
+
+        for para in paragraphs:
+            if current_len + len(para) > _MAX_CHUNK_CHARS and current:
+                chunks.append("\n\n".join(current))
+                current = [para]
+                current_len = len(para)
+            else:
+                current.append(para)
+                current_len += len(para)
+
+        if current:
+            chunks.append("\n\n".join(current))
+
+        return chunks
+
+    def _save_wav(self, pcm_data: bytes, output_path: str):
+        """Wraps raw 24kHz 16-bit mono PCM bytes into a WAV file."""
+        with wave.open(output_path, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)   # 16-bit = 2 bytes per sample
+            wf.setframerate(24000)
+            wf.writeframes(pcm_data)
