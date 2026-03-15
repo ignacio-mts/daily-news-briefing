@@ -79,7 +79,11 @@ def run_make_audio(target_dir: str = None):
     console.rule("[bold cyan]Step 6a: Writing Radio Script (Gemini LLM)[/bold cyan]")
     try:
         writer = RadioScriptWriter()
-        radio_script = writer.write_script(redactions_data, category_display_names)
+        radio_script = writer.write_script(
+            redactions_data,
+            category_display_names,
+            folder_name=os.path.basename(target_dir),
+        )
     except Exception as e:
         console.print(f"[bold red]Failed to generate radio script: {e}[/bold red]")
         return None
