@@ -64,7 +64,7 @@ def extract_news_links_with_llm(base_url: str, markdown_content: str) -> List[Di
         return []
         
     llm = ChatGoogleGenerativeAI(
-        model="gemini-2.5-flash",
+        model="gemini-flash-latest",
         google_api_key=api_key,
         temperature=0.0
     ).with_structured_output(ArticleList)
