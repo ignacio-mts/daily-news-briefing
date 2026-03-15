@@ -26,7 +26,7 @@ class AudioMaker:
         system_instruction: str = (
             "Hablá en español rioplatense neutro, con el ritmo y la cadencia "
             "de un conductor de radio informativa de Buenos Aires. "
-            "El tono es cálido, claro y profesional."
+            "El tono es cálido, claro y profesional. Ritmo ágil y constante."
         ),
     ):
         api_key = os.getenv("GOOGLE_API_KEY")

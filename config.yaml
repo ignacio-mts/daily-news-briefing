@@ -6,7 +6,7 @@ project:
 tts:
   model: "gemini-2.5-flash-preview-tts"
   voice: "Charon"  # "Informative" male voice — best match for news anchor register
-  system_instruction: "Hablá en español rioplatense neutro, con el ritmo y la cadencia de un conductor de radio informativa de Buenos Aires. El tono es cálido, claro y profesional."
+  system_instruction: "Hablá en español rioplatense neutro, con el ritmo y la cadencia de un conductor de radio informativa de Buenos Aires. El tono es cálido, claro y profesional. Ritmo ágil y constante."
 
 categories:
   argentina:
@@ -47,7 +47,6 @@ categories:
     feeds:
       - {name: "Slashdot", rss: "http://rss.slashdot.org/Slashdot/slashdotMain", web: "https://slashdot.org"}
       - {name: "HackerNews", rss: "https://news.ycombinator.com/rss"}
-      - {name: "TechMeme", rss: "https://www.techmeme.com/feed.xml"}
       - {name: "HackerNoon", rss: "https://hackernoon.com/feed"}
       - {name: "The Verge", rss: "https://www.theverge.com/rss/index.xml"}
       - {name: "TechCrunch", rss: "https://techcrunch.com/feed/"}
