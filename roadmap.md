@@ -49,12 +49,21 @@ Expand harvesting capabilities beyond simple RSS feeds to support any website or
   - Integrate an SMTP client script that takes the final output from the `publish` stage.
   - Configure sender credentials securely via environment variables (`.env`).
 
-### Local TTS Audio Briefing
-- **Scope**: Generate a readable, podcast-style audio version of the briefing using a local Text-To-Speech LLM.
+### Local TTS Audio Briefing (make_audio stage)
+- **Scope**: Generate a readable, podcast-style audio version of the briefing using a local Text-To-Speech LLM, with support for specific regional accents (e.g. Rioplatense Spanish).
 - **Approach**:
-  - Use a local model (e.g. Kokoro, Bark, or Piper) to process the final summary text into a `.wav` or `.mp3` file.
+  - Implement a new `make_audio` stage at the end of the pipeline.
+  - Use the **Kokoro** TTS model (82M parameters), specifically utilizing the Spanish-Argentinian (Español Argentino) voice model to achieve a Rioplatense accent.
+  - Process the final summary text (from the redaction/editor phase) and output a `.wav` or `.mp3` file.
+  - Potentially map different voices or pitch/speed shifts to different news categories.
   - Attach the audio file to the Email Delivery or save it to a cloud drive.
 
+### VPS or Virtual Machine Hosting Deployment
+- **Scope**: Host the News Briefing project on a VPS or cloud virtual machine like Railway for continuous operation.
+- **Approach**:
+  - Containerize the application or set up the deployment environment using `uv`.
+  - Ensure the pipeline can run reliably in a headless cloud environment.
+  - Set up environment variables securely on the host provider.
 ---
 
 ## 🛠️ Next Steps for Refinement

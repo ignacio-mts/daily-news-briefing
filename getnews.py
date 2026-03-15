@@ -7,6 +7,7 @@ from src.stages.cluster import run_cluster
 from src.stages.select_stories import run_select
 from src.stages.redact import run_redact
 from src.stages.publish import run_publish
+from src.stages.make_audio import run_make_audio
 
 console = Console()
 
@@ -53,6 +54,12 @@ def main():
     publish_output = run_publish(target_dir)
     if not publish_output:
         console.print("[bold red]Pipeline stopped: Publishing failed.[/bold red]")
+        return
+
+    # Phase 6: Make Audio
+    audio_output = run_make_audio(target_dir)
+    if not audio_output:
+        console.print("[bold red]Pipeline stopped: Audio generation failed.[/bold red]")
         return
 
     console.print("[bold green]Pipeline completed successfully![/bold green]")
