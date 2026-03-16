@@ -1,6 +1,6 @@
 [build]
 dockerfilePath = "Dockerfile"
 
-[[crons]]
-schedule = "0 10 * * 1-6"
-command = "uv run python getnews.py"
+[deploy]
+startCommand = "uv run python getnews.py"
+cronSchedule = "0 10 * * *"
