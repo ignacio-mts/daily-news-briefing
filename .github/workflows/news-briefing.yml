@@ -1,0 +1,44 @@
+name: News Briefing
+
+on:
+  schedule:
+    - cron: '0 10 * * *'  # Daily at 10:00 UTC = 07:00 Buenos Aires time
+  workflow_dispatch:        # Manual trigger from GitHub Actions tab
+
+jobs:
+  run-briefing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install system deps
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y ffmpeg libpango-1.0-0 libpangoft2-1.0-0
+
+      - name: Cache uv virtualenv
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+
+      - name: Install Python deps
+        run: pip install uv && uv sync --extra local-embeddings
+
+      - name: Install Playwright
+        run: uv run playwright install --with-deps chromium
+
+      - name: Run pipeline
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          GMAIL_SENDER: ${{ secrets.GMAIL_SENDER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          GMAIL_RECIPIENT: ${{ secrets.GMAIL_RECIPIENT }}
+          LANGCHAIN_TRACING_V2: false
+        run: uv run python getnews.py
