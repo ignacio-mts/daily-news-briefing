@@ -1,6 +1,6 @@
-FROM mcr.microsoft.com/playwright/python:v1.49.0-jammy
+FROM python:3.13-slim
 
-# System deps
+# System deps: ffmpeg for MP3 conversion, pango for WeasyPrint PDF rendering
 RUN apt-get update && apt-get install -y \
     ffmpeg \
     libpango-1.0-0 \
@@ -13,10 +13,7 @@ COPY . .
 # Install uv and project deps
 RUN pip install uv && uv sync
 
-# Pre-download sentence-transformers model to avoid slow first run
-RUN uv run python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('paraphrase-multilingual-MiniLM-L12-v2')"
-
-# Playwright browsers (already in base image; this syncs any missing ones)
-RUN uv run playwright install chromium
+# Install playwright chromium + its system dependencies
+RUN uv run playwright install --with-deps chromium
 
 CMD ["uv", "run", "python", "getnews.py"]
