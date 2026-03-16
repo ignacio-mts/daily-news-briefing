@@ -10,7 +10,6 @@ import time
 import numpy as np
 import random
 import concurrent.futures
-from sentence_transformers import SentenceTransformer
 from sklearn.cluster import AgglomerativeClustering
 from rich.console import Console as RichConsole
 from rich.table import Table
@@ -228,6 +227,7 @@ class LLMClusterMaker:
 
     def _cluster_articles_local_embeddings(self, articles: List[Dict[str, Any]], console: Optional["RichConsole"] = None) -> List[NewsCluster]:
         """Clusters articles using Vector Embeddings and structural clustering."""
+        from sentence_transformers import SentenceTransformer  # lazy import — not needed for llm strategy
         if not articles:
             return []
 

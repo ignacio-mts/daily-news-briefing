@@ -10,10 +10,11 @@ RUN apt-get update && apt-get install -y \
 WORKDIR /app
 COPY . .
 
-# Install uv and project deps
+# Install uv and project deps (excludes sentence-transformers/PyTorch — not needed for llm strategy)
 RUN pip install uv && uv sync
 
 # Install playwright chromium + its system dependencies
 RUN uv run playwright install --with-deps chromium
 
-CMD ["uv", "run", "python", "getnews.py"]
+# Use llm clustering strategy (avoids sentence-transformers/PyTorch ~1GB dependency)
+CMD ["uv", "run", "python", "getnews.py", "--strategy", "llm"]
