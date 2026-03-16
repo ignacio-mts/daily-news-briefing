@@ -75,8 +75,8 @@ class LLMClusterMaker:
             google_api_key=api_key,
             temperature=0.0
         )
-        # Use a lightweight local embedding model to avoid API rate limits and 404 errors
-        self.embeddings_model = SentenceTransformer(embedding_model_name, device="cpu")
+        self._embedding_model_name = embedding_model_name
+        self.embeddings_model = None  # lazy-loaded when local_embeddings strategy is used
 
     def _retry_with_backoff(self, func, **kwargs):
         max_retries = 5
@@ -228,6 +228,8 @@ class LLMClusterMaker:
     def _cluster_articles_local_embeddings(self, articles: List[Dict[str, Any]], console: Optional["RichConsole"] = None) -> List[NewsCluster]:
         """Clusters articles using Vector Embeddings and structural clustering."""
         from sentence_transformers import SentenceTransformer  # lazy import — not needed for llm strategy
+        if self.embeddings_model is None:
+            self.embeddings_model = SentenceTransformer(self._embedding_model_name, device="cpu")
         if not articles:
             return []
 
