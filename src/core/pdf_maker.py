@@ -1,10 +1,14 @@
+import base64
 import calendar
 import logging
+import os
 from datetime import datetime
 from typing import List, Dict
 from jinja2 import Environment, BaseLoader
 from weasyprint import HTML
 from src.core.llm_editor import BriefingItem
+
+_LOGO_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "assets", "logo.png")
 
 logger = logging.getLogger("news_briefing")
 
@@ -64,12 +68,26 @@ BRIEFING_TEMPLATE = """
             line-height: 1.2;
         }
 
-        .subtitle {
-            font-size: 9.5pt;
-            color: #666;
-            margin: 0;
+        .logo {
+            height: 90pt;
+            width: auto;
+            display: block;
+            margin: 0 auto 14pt;
+        }
+
+        .tagline {
+            font-size: 8.5pt;
+            color: #888;
+            margin: 0 0 6pt 0;
             letter-spacing: 0.04em;
             font-style: italic;
+        }
+
+        .subtitle {
+            font-size: 9.5pt;
+            color: #444;
+            margin: 0;
+            letter-spacing: 0.04em;
         }
 
         .category-section {
@@ -130,7 +148,9 @@ BRIEFING_TEMPLATE = """
 </head>
 <body>
     <div class="header">
+        {% if logo_data_uri %}<img class="logo" src="{{ logo_data_uri }}">{% endif %}
         <p class="title">El estado de las cosas</p>
+        <p class="tagline">Resumen diario de noticias, sin bait, recopiladas y redactadas con IA.</p>
         <p class="subtitle">{{ date_str }}</p>
     </div>
 
@@ -199,6 +219,13 @@ class PDFMaker:
         date_str    = f"{day_name} {day} de {month_name} de {year} · {hour:02d}:{minute}"
         footer_date = f"{day} de {month_name} de {year}"
 
+        logo_data_uri = None
+        logo_abs = os.path.abspath(_LOGO_PATH)
+        if os.path.exists(logo_abs):
+            with open(logo_abs, "rb") as f:
+                logo_b64 = base64.b64encode(f.read()).decode()
+            logo_data_uri = f"data:image/png;base64,{logo_b64}"
+
         env = Environment(loader=BaseLoader())
         template = env.from_string(BRIEFING_TEMPLATE)
 
@@ -207,6 +234,7 @@ class PDFMaker:
             footer_date=footer_date,
             content=content_map,
             category_names=_CATEGORY_NAMES,
+            logo_data_uri=logo_data_uri,
         )
 
         try:
