@@ -15,7 +15,7 @@ class BriefingItem(BaseModel):
     urls: List[str] = Field(description="List of URLs corresponding to the sources")
 
 class LLMEditor:
-    def __init__(self, model_name: str = "gemini-2.5-pro"):
+    def __init__(self, model_name: str = "gemini-flash-latest"):
         api_key = os.getenv("GOOGLE_API_KEY")
         if not api_key:
             raise ValueError("GOOGLE_API_KEY not set")

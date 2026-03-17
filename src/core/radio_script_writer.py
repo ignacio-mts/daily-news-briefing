@@ -66,7 +66,7 @@ class RadioScriptWriter:
     conversational radio script in Español Rioplatense.
     """
 
-    def __init__(self, model_name: str = "gemini-flash-latest"):
+    def __init__(self, model_name: str = "gemini-2.5-pro"):
         api_key = os.getenv("GOOGLE_API_KEY")
         if not api_key:
             raise ValueError("GOOGLE_API_KEY not set")
