@@ -9,12 +9,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 logger = logging.getLogger("news_briefing")
 
-# Smaller chunks = less echo drift per TTS call. Chunks are synthesized in
-# parallel and merged with crossfade so joins are inaudible.
-_MAX_CHUNK_CHARS = 4000
+# One paragraph per chunk — prevents the TTS engine from accelerating at the
+# end of large blocks. Chunks are synthesized in parallel and concatenated.
 _MAX_RETRIES = 4
 _RETRY_BASE_DELAY = 6  # seconds
-_CROSSFADE_SECS = 0.4
+_MAX_WORKERS = 2  # gemini-2.5-flash-tts quota is 10 RPM; keep well below to avoid 429s
 
 
 class AudioMaker:
@@ -64,7 +63,7 @@ class AudioMaker:
 
         # Synthesize all chunks in parallel, preserve order
         results: dict[int, bytes] = {}
-        with ThreadPoolExecutor(max_workers=len(chunks)) as pool:
+        with ThreadPoolExecutor(max_workers=min(len(chunks), _MAX_WORKERS)) as pool:
             futures = {pool.submit(self._synthesize, chunk): i for i, chunk in enumerate(chunks)}
             for future in as_completed(futures):
                 i = futures[future]
@@ -87,7 +86,7 @@ class AudioMaker:
                 import shutil
                 shutil.copy(tmp_wavs[0], output_path)
             else:
-                self._merge_with_crossfade(tmp_wavs, output_path)
+                self._concat_wavs(tmp_wavs, output_path)
 
         finally:
             for p in tmp_wavs:
@@ -111,25 +110,20 @@ class AudioMaker:
             logger.error(f"MP3 conversion failed (keeping WAV): {e}")
             return output_path
 
-    def _merge_with_crossfade(self, wav_paths: list[str], output_path: str):
-        """Merges multiple WAV files using ffmpeg acrossfade for seamless joins."""
+    def _concat_wavs(self, wav_paths: list[str], output_path: str):
+        """Concatenates multiple WAV files using ffmpeg concat filter."""
         inputs = []
         for p in wav_paths:
             inputs += ["-i", p]
 
-        # Build chained acrossfade filter: [0][1]acrossfade→[s0]; [s0][2]acrossfade→[s1]; ...
         n = len(wav_paths)
-        filters = []
-        for i in range(n - 1):
-            in_a = f"[s{i-1}]" if i > 0 else "[0]"
-            in_b = f"[{i + 1}]"
-            out = f"[s{i}]" if i < n - 2 else "[out]"
-            filters.append(f"{in_a}{in_b}acrossfade=d={_CROSSFADE_SECS}{out}")
+        filter_inputs = "".join(f"[{i}]" for i in range(n))
+        filter_complex = f"{filter_inputs}concat=n={n}:v=0:a=1[out]"
 
         cmd = (
             ["ffmpeg", "-y"]
             + inputs
-            + ["-filter_complex", ";".join(filters), "-map", "[out]", output_path]
+            + ["-filter_complex", filter_complex, "-map", "[out]", output_path]
         )
         subprocess.run(cmd, check=True, capture_output=True)
 
@@ -159,13 +153,22 @@ class AudioMaker:
                         ),
                     ),
                 )
-                return response.candidates[0].content.parts[0].inline_data.data
+                data = (
+                    response.candidates
+                    and response.candidates[0].content
+                    and response.candidates[0].content.parts
+                    and response.candidates[0].content.parts[0].inline_data
+                    and response.candidates[0].content.parts[0].inline_data.data
+                )
+                if not data:
+                    raise RuntimeError("Empty audio response from TTS API")
+                return data
             except Exception as e:
                 err = str(e)
-                retryable = any(code in err for code in ("500", "429", "503", "INTERNAL", "RESOURCE_EXHAUSTED"))
-                if retryable and attempt < _MAX_RETRIES - 1:
+                non_retryable = any(code in err for code in ("INVALID_ARGUMENT", "API_KEY", "PERMISSION_DENIED"))
+                if not non_retryable and attempt < _MAX_RETRIES - 1:
                     delay = _RETRY_BASE_DELAY * (2 ** attempt)
-                    logger.warning(f"TTS chunk failed ({err[:80]}...), retrying in {delay}s (attempt {attempt+1}/{_MAX_RETRIES})")
+                    logger.warning(f"TTS chunk failed ({err[:80]}), retrying in {delay}s (attempt {attempt+1}/{_MAX_RETRIES})")
                     time.sleep(delay)
                 else:
                     logger.error(f"TTS synthesis failed for chunk: {e}")
@@ -174,27 +177,47 @@ class AudioMaker:
 
     def _split_into_chunks(self, text: str) -> list[str]:
         """
-        Splits text into chunks at paragraph boundaries,
-        grouping paragraphs until they approach _MAX_CHUNK_CHARS.
+        Groups paragraphs into semantic chunks for TTS:
+        - intro   → first paragraph, own chunk
+        - category header → short paragraph followed by another short one, own chunk
+        - story   → short headline merged with its longer body (one chunk)
+        - outro   → last paragraph, own chunk
+
+        "Short" means ≤ 100 chars — distinguishes category names and headlines
+        from body sentences. Stories are paired 2-per-chunk to halve API calls.
+        All chunks are synthesized in parallel so fewer chunks = fewer quota hits.
         """
         paragraphs = [p.strip() for p in re.split(r"\n\n+", text) if p.strip()]
+        if len(paragraphs) <= 2:
+            return paragraphs
 
-        chunks: list[str] = []
-        current: list[str] = []
-        current_len = 0
+        chunks = [paragraphs[0]]  # intro
+        i = 1
+        last_idx = len(paragraphs) - 1
 
-        for para in paragraphs:
-            if current_len + len(para) > _MAX_CHUNK_CHARS and current:
-                chunks.append("\n\n".join(current))
-                current = [para]
-                current_len = len(para)
+        while i < last_idx:
+            para = paragraphs[i]
+            if len(para) <= 100 and i + 1 < last_idx:
+                next_para = paragraphs[i + 1]
+                if len(next_para) <= 100:
+                    # Both short → current is a category header, own chunk
+                    chunks.append(para)
+                    i += 1
+                else:
+                    # Short headline + long body → story; try to pair with the next story
+                    story = para + "\n\n" + next_para
+                    i += 2
+                    if (i + 1 < last_idx
+                            and len(paragraphs[i]) <= 100
+                            and len(paragraphs[i + 1]) > 100):
+                        story += "\n\n" + paragraphs[i] + "\n\n" + paragraphs[i + 1]
+                        i += 2
+                    chunks.append(story)
             else:
-                current.append(para)
-                current_len += len(para)
+                chunks.append(para)
+                i += 1
 
-        if current:
-            chunks.append("\n\n".join(current))
-
+        chunks.append(paragraphs[last_idx])  # outro
         return chunks
 
     def _save_wav(self, pcm_data: bytes, output_path: str):

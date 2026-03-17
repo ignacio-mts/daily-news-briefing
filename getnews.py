@@ -8,6 +8,7 @@ from src.stages.cluster import run_cluster
 from src.stages.select_stories import run_select
 from src.stages.redact import run_redact
 from src.stages.publish import run_publish
+from src.stages.write_script import run_write_script
 from src.stages.make_audio import run_make_audio
 from src.stages.deliver import run_deliver
 
@@ -52,25 +53,31 @@ def main():
         console.print("[bold red]Pipeline stopped: Redaction failed.[/bold red]")
         return
 
-    # Phase 5 (parallel): Publish + Radio Script & Audio
+    # Phase 5 (parallel): Publish + Write Radio Script
     console.print(Panel(
-        "[bold blue]Running Publish and Audio Generation in parallel...[/bold blue]",
+        "[bold blue]Running Publish and Script Writing in parallel...[/bold blue]",
         title="News Briefing"
     ))
     with ThreadPoolExecutor(max_workers=2) as executor:
         future_publish = executor.submit(run_publish, target_dir)
-        future_audio = executor.submit(run_make_audio, target_dir)
+        future_script = executor.submit(run_write_script, target_dir)
         publish_output = future_publish.result()
-        audio_output = future_audio.result()
+        script_output = future_script.result()
 
     if not publish_output:
         console.print("[bold red]Pipeline stopped: Publishing failed.[/bold red]")
         return
+    if not script_output:
+        console.print("[bold red]Pipeline stopped: Script writing failed.[/bold red]")
+        return
+
+    # Phase 6: TTS Audio
+    audio_output = run_make_audio(target_dir)
     if not audio_output:
         console.print("[bold red]Pipeline stopped: Audio generation failed.[/bold red]")
         return
 
-    # Phase 6: Deliver
+    # Phase 7: Deliver
     deliver_output = run_deliver(target_dir)
     if not deliver_output:
         console.print("[bold yellow]Warning: Email delivery failed — briefing files are in the workspace.[/bold yellow]")
