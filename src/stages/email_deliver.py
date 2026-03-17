@@ -40,7 +40,7 @@ def _get_latest_harvest_dir() -> str | None:
     return dirs[0] if dirs else None
 
 
-def run_deliver(target_dir: str = None) -> str | None:
+def run_email_deliver(target_dir: str = None) -> str | None:
     """
     Sends the PDF briefing and MP3 audio as email attachments via Gmail SMTP.
     Requires env vars: GMAIL_SENDER, GMAIL_APP_PASSWORD, GMAIL_RECIPIENT.
@@ -121,7 +121,7 @@ def run_deliver(target_dir: str = None) -> str | None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Run the deliver stage directly.")
+    parser = argparse.ArgumentParser(description="Run the email_deliver stage directly.")
     parser.add_argument("--dir", help="Path to raw_news directory (default: latest)")
     args = parser.parse_args()
-    run_deliver(args.dir)
+    run_email_deliver(args.dir)
