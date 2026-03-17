@@ -1,68 +1,114 @@
-# News Briefing
+# El Estado de las Cosas — News Briefing
 
-A CLI tool for harvesting, curating, and publishing news briefings.
+Resumen diario de noticias en PDF y audio, generado automáticamente con IA y publicado cada mañana.
+
+- **Web:** https://ignacio-mts.github.io/estado-de-las-cosas/
+- **Cron:** 06:30 ART (09:30 UTC), todos los días
+
+## Pipeline
+
+```mermaid
+flowchart TD
+    CRON["⏰ Cron — 06:30 ART"]:::trigger --> HARVEST
+
+    HARVEST["1 · harvest<br/>RSS + web scraping — ~20 fuentes"]
+    CLUSTER["2 · cluster<br/>Agrupa noticias similares<br/>local embeddings / LLM"]
+    SELECT["3 · select<br/>Elige las mejores historias — Gemini LLM"]
+    REDACT["4 · redact<br/>Redacta resúmenes — Gemini LLM"]
+
+    PUBLISH["5a · publish<br/>Genera PDF — WeasyPrint"]
+    WRITE_SCRIPT["5b · write_script<br/>Escribe radio script — Gemini LLM"]
+    MAKE_AUDIO["6 · make_audio<br/>Síntesis de voz — Gemini TTS"]
+
+    PAYLOAD(["📦 payload<br/>PDF + MP3"]):::payload
+
+    EMAIL["email_deliver<br/>Gmail SMTP"]:::delivery
+    WEB["publish_web<br/>GitHub Pages"]:::delivery
+    TWITTER["twitter<br/>próximamente..."]:::future
+
+    HARVEST --> CLUSTER --> SELECT --> REDACT
+    REDACT --> PUBLISH & WRITE_SCRIPT
+    WRITE_SCRIPT --> MAKE_AUDIO
+    PUBLISH --> PAYLOAD
+    MAKE_AUDIO --> PAYLOAD
+    PAYLOAD --> EMAIL & WEB & TWITTER
+
+    classDef trigger fill:#f5f0e8,stroke:#999
+    classDef parallel fill:#dbeafe,stroke:#3b82f6,stroke-width:1.5px
+    classDef sequential fill:#fff,stroke:#555
+    classDef payload fill:#fef9c3,stroke:#ca8a04,stroke-width:1.5px
+    classDef delivery fill:#dcfce7,stroke:#16a34a,stroke-width:1.5px
+    classDef future fill:#f4f4f5,stroke:#a1a1aa,stroke-dasharray:5 5
+
+    class PUBLISH,WRITE_SCRIPT parallel
+    class HARVEST,CLUSTER,SELECT,REDACT,MAKE_AUDIO sequential
+```
+
+Los nodos azules (5a y 5b) corren en paralelo. Los nodos verdes (delivery) también corren en paralelo a partir del payload.
 
 ## Setup
 
-This project uses `uv` for dependency management.
-
 ```bash
-uv sync
+uv sync --extra local-embeddings
 ```
 
-## Usage
+Requiere `ffmpeg` instalado en el sistema.
 
-The monolithic `run_curator` design has been separated into modular stages that communicate via JSON files in the `workspace/raw_news/{timestamp}` directory. 
-You can run the entire pipeline at once, or stage by stage if you wish to inspect/modify intermediate results.
+## Variables de entorno
 
-### Entire Pipeline
+Crear un archivo `.env` en la raíz:
 
-To run the full end-to-end pipeline (Harvest -> Cluster -> Select -> Redact -> Publish):
+```env
+GOOGLE_API_KEY=...        # Gemini API (LLM + TTS)
+GMAIL_SENDER=...          # Dirección Gmail remitente
+GMAIL_APP_PASSWORD=...    # App password de Gmail
+GMAIL_RECIPIENT=...       # Destinatario del email
+PAGES_PAT=...             # GitHub PAT con acceso a estado-de-las-cosas
+```
+
+## Uso
+
+### Pipeline completo
 
 ```bash
-# Using Make (Recommended)
-make getnews
-
-# Or using uv directly
 uv run getnews.py
 ```
 
-You can also pass arguments to isolate sources or resume a pipeline:
-```bash
-# Harvest only from a specific source
-make getnews SOURCE="BBC World"
+### Reanudar desde un directorio existente (saltea harvest)
 
-# Skip harvest and resume pipeline from an existing directory
-make getnews DIR="workspace/raw_news/20260228-113244"
+```bash
+uv run getnews.py --dir workspace/raw_news/20260317-093446
 ```
 
-### Individual Stages
+### Stages individuales
 
-If you prefer step-by-step execution, run the following sequentially:
-
-1. **Harvesting:**
-   ```bash
-   make harvest 
-   # Or with a filter: make harvest SOURCE="BBC World"
-   ```
-2. **Clustering:** 
-   ```bash
-   make cluster
-   # Or target specific run: make cluster DIR="workspace/raw_news/20260228-113244"
-   ```
-3. **Selection:** `make select`
-4. **Redaction:** `make redact`
-5. **Publishing:** `make publish`
-
-## Configuration
-
-Modify `config.yaml` to add/remove RSS/Web sources and configure categories.
-
-## Testing
-
-A `tests/` directory is available to safely verify new additions without running the full pipeline:
+Cada stage es un módulo ejecutable independiente que por defecto toma el último directorio de `workspace/raw_news/`:
 
 ```bash
-# Test the web scraper and RSS fallback logic in isolation
-uv run tests/test_web_harvest.py
+uv run -m src.stages.harvest
+uv run -m src.stages.cluster
+uv run -m src.stages.select_stories
+uv run -m src.stages.redact
+uv run -m src.stages.publish         # genera PDF
+uv run -m src.stages.write_script    # genera radio_script.txt
+uv run -m src.stages.make_audio      # genera MP3 (requiere radio_script.txt)
+uv run -m src.stages.email_deliver
+uv run -m src.stages.publish_web
+```
+
+## Configuración
+
+`config.yaml` controla fuentes RSS/web por categoría, el modelo TTS, la voz, y el orden de categorías en el briefing.
+
+## Estructura de archivos generados
+
+Cada run genera un directorio `workspace/raw_news/{timestamp}/` con:
+
+```
+clusters.json
+selections.json
+redactions.json
+radio_script.txt
+briefing_{timestamp}.pdf
+briefing_audio_{timestamp}.mp3
 ```
