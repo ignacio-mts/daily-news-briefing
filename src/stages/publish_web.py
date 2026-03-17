@@ -14,11 +14,118 @@ logger = logging.getLogger("news_briefing")
 console = Console()
 
 _PAGES_REPO = "github.com/ignacio-mts/estado-de-las-cosas.git"
+_PAGES_BASE_URL = "https://ignacio-mts.github.io/estado-de-las-cosas"
 _DAYS_ES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 _MONTHS_ES = [
     "", "enero", "febrero", "marzo", "abril", "mayo", "junio",
     "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"
 ]
+
+_CSS = """
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: Georgia, "Times New Roman", serif;
+    background: #fff;
+    color: #111;
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 60px 32px 80px;
+  }
+  header {
+    text-align: center;
+    padding-bottom: 28px;
+    border-bottom: 2px solid #111;
+    margin-bottom: 40px;
+  }
+  header img {
+    height: 130px;
+    width: auto;
+    margin-bottom: 18px;
+    display: block;
+    margin-left: auto;
+    margin-right: auto;
+  }
+  header h1 {
+    font-size: 2rem;
+    font-weight: bold;
+    text-transform: uppercase;
+    letter-spacing: 0.18em;
+    margin-bottom: 10px;
+  }
+  header p {
+    font-size: 0.95rem;
+    color: #555;
+    font-style: italic;
+    letter-spacing: 0.03em;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  th {
+    text-align: left;
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.2em;
+    font-family: Georgia, serif;
+    font-weight: normal;
+    border-bottom: 1.5px solid #111;
+    padding: 0 0 10px;
+    color: #555;
+  }
+  td {
+    padding: 14px 0;
+    border-bottom: 1px solid #ddd;
+    vertical-align: middle;
+    font-size: 1rem;
+  }
+  td:first-child { width: 55%; }
+  td:not(:first-child) { font-size: 0.9rem; }
+  a { color: #111; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .back {
+    display: inline-block;
+    margin-top: 48px;
+    font-size: 0.85rem;
+    color: #555;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    border-bottom: 1px solid #ccc;
+  }
+  .back:hover { border-bottom-color: #111; color: #111; }
+  .edition-date {
+    font-size: 1.6rem;
+    font-weight: bold;
+    text-align: center;
+    margin-bottom: 48px;
+    letter-spacing: 0.04em;
+  }
+  .actions {
+    display: flex;
+    gap: 24px;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+  .btn {
+    display: inline-block;
+    padding: 14px 32px;
+    border: 1.5px solid #111;
+    font-family: Georgia, serif;
+    font-size: 0.95rem;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    color: #111;
+    text-decoration: none;
+    transition: background 0.15s, color 0.15s;
+  }
+  .btn:hover { background: #111; color: #fff; text-decoration: none; }
+"""
+
+_HEADER_HTML = """  <header>
+    <img src="{logo_path}" alt="El Estado de las Cosas">
+    <h1>El Estado de las Cosas</h1>
+    <p>Resumen diario de noticias, sin bait, recopiladas y redactadas con IA.</p>
+  </header>"""
 
 
 def _get_latest_harvest_dir() -> str | None:
@@ -30,59 +137,38 @@ def _get_latest_harvest_dir() -> str | None:
     return dirs[0] if dirs else None
 
 
-def _human_date(folder_name: str) -> str:
-    """Returns e.g. 'Martes 17 de marzo de 2026' from '20260317-093446'."""
-    year  = int(folder_name[0:4])
-    month = int(folder_name[4:6])
-    day   = int(folder_name[6:8])
-    weekday = calendar.weekday(year, month, day)
-    return f"{_DAYS_ES[weekday].capitalize()} {day} de {_MONTHS_ES[month]} de {year}"
+def _human_date(iso: str) -> str:
+    """Returns 'Martes 17 de marzo de 2026' from 'YYYY-MM-DD'."""
+    y, m, d = int(iso[:4]), int(iso[5:7]), int(iso[8:10])
+    weekday = calendar.weekday(y, m, d)
+    return f"{_DAYS_ES[weekday].capitalize()} {d} de {_MONTHS_ES[m]} de {y}"
 
 
 def _iso_date(folder_name: str) -> str:
-    """Returns 'YYYY-MM-DD' from folder name."""
     return f"{folder_name[0:4]}-{folder_name[4:6]}-{folder_name[6:8]}"
 
 
 def _generate_index(editions: list[dict]) -> str:
-    """Generates the full index.html from a list of edition dicts."""
     rows = ""
     for ed in editions:
         rows += f"""
-        <tr>
-          <td>{ed['human_date']}</td>
-          <td><a href="{ed['pdf']}">📄 Descargar PDF</a></td>
-          <td><a href="{ed['mp3']}">🎙️ Escuchar MP3</a></td>
-        </tr>"""
+      <tr>
+        <td><a href="editions/{ed['iso']}.html">{ed['human_date']}</a></td>
+        <td><a href="{ed['pdf']}">Descargar PDF</a></td>
+        <td><a href="{ed['mp3']}">Escuchar MP3</a></td>
+      </tr>"""
 
+    header = _HEADER_HTML.format(logo_path="logo.png")
     return f"""<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>El Estado de las Cosas</title>
-  <style>
-    body {{
-      font-family: Georgia, serif;
-      max-width: 720px;
-      margin: 60px auto;
-      padding: 0 24px;
-      color: #1a1a1a;
-      background: #fafafa;
-    }}
-    h1 {{ font-size: 2rem; margin-bottom: 4px; }}
-    p.subtitle {{ color: #555; margin-top: 0; margin-bottom: 40px; }}
-    table {{ width: 100%; border-collapse: collapse; }}
-    th {{ text-align: left; border-bottom: 2px solid #1a1a1a; padding: 8px 0; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; }}
-    td {{ padding: 12px 0; border-bottom: 1px solid #ddd; vertical-align: middle; }}
-    td:first-child {{ width: 55%; }}
-    a {{ color: #1a1a1a; text-decoration: none; border-bottom: 1px solid #aaa; }}
-    a:hover {{ border-bottom-color: #1a1a1a; }}
-  </style>
+  <style>{_CSS}</style>
 </head>
 <body>
-  <h1>El Estado de las Cosas</h1>
-  <p class="subtitle">Resumen diario de noticias — ediciones anteriores</p>
+{header}
   <table>
     <thead>
       <tr>
@@ -99,11 +185,38 @@ def _generate_index(editions: list[dict]) -> str:
 """
 
 
+def _generate_edition_page(ed: dict) -> str:
+    header = _HEADER_HTML.format(logo_path="../logo.png")
+    edition_url = f"{_PAGES_BASE_URL}/editions/{ed['iso']}.html"
+    return f"""<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>El Estado de las Cosas — {ed['human_date']}</title>
+  <meta property="og:title" content="El Estado de las Cosas — {ed['human_date']}">
+  <meta property="og:description" content="Resumen diario de noticias, sin bait, recopiladas y redactadas con IA.">
+  <meta property="og:url" content="{edition_url}">
+  <meta property="og:type" content="article">
+  <style>{_CSS}</style>
+</head>
+<body>
+{header}
+  <p class="edition-date">{ed['human_date']}</p>
+  <div class="actions">
+    <a class="btn" href="../{ed['pdf']}">Descargar PDF</a>
+    <a class="btn" href="../{ed['mp3']}">Escuchar MP3</a>
+  </div>
+  <a class="back" href="../index.html">← Todas las ediciones</a>
+</body>
+</html>
+"""
+
+
 def run_publish_web(target_dir: str = None) -> str | None:
     """
-    Pushes the PDF and MP3 to the public GitHub Pages repo (estado-de-las-cosas)
-    and regenerates index.html.
-    Requires env var: PAGES_PAT (GitHub personal access token with repo scope).
+    Pushes PDF, MP3, logo, and generated HTML pages to the public GitHub Pages repo.
+    Requires env var: PAGES_PAT (GitHub personal access token with repo Contents write).
     """
     load_dotenv()
 
@@ -141,51 +254,62 @@ def run_publish_web(target_dir: str = None) -> str | None:
     pdf_dest_name = f"briefing_{iso}.pdf"
     mp3_dest_name = f"briefing_audio_{iso}.mp3"
 
+    # Logo path in the news-briefing project
+    logo_src = os.path.join(os.path.dirname(__file__), "..", "..", "assets", "logo.png")
+    logo_src = os.path.abspath(logo_src)
+
     tmpdir = tempfile.mkdtemp()
     try:
         repo_url = f"https://x-access-token:{pat}@{_PAGES_REPO}"
         subprocess.run(["git", "clone", "--depth=1", repo_url, tmpdir], check=True, capture_output=True)
 
+        # Copy assets
         shutil.copy(pdf_src, os.path.join(tmpdir, pdf_dest_name))
         shutil.copy(mp3_src, os.path.join(tmpdir, mp3_dest_name))
+        if os.path.exists(logo_src):
+            shutil.copy(logo_src, os.path.join(tmpdir, "logo.png"))
 
-        # Build editions list: scan existing PDFs + add today's
+        # Build editions list from existing PDFs
         existing_pdfs = sorted(
             [f for f in os.listdir(tmpdir) if f.startswith("briefing_") and f.endswith(".pdf")],
             reverse=True,
         )
         editions = []
         for pdf_file in existing_pdfs:
-            date_part = pdf_file.replace("briefing_", "").replace(".pdf", "")  # YYYY-MM-DD
-            try:
-                y, m, d = int(date_part[:4]), int(date_part[5:7]), int(date_part[8:10])
-                weekday = calendar.weekday(y, m, d)
-                human = f"{_DAYS_ES[weekday].capitalize()} {d} de {_MONTHS_ES[m]} de {y}"
-            except Exception:
-                human = date_part
-            mp3_file = f"briefing_audio_{date_part}.mp3"
-            editions.append({"human_date": human, "pdf": pdf_file, "mp3": mp3_file})
+            ed_iso = pdf_file.replace("briefing_", "").replace(".pdf", "")
+            editions.append({
+                "iso": ed_iso,
+                "human_date": _human_date(ed_iso),
+                "pdf": pdf_file,
+                "mp3": f"briefing_audio_{ed_iso}.mp3",
+            })
 
-        index_path = os.path.join(tmpdir, "index.html")
-        with open(index_path, "w", encoding="utf-8") as f:
+        # Generate index.html
+        with open(os.path.join(tmpdir, "index.html"), "w", encoding="utf-8") as f:
             f.write(_generate_index(editions))
+
+        # Generate edition subpages
+        editions_dir = os.path.join(tmpdir, "editions")
+        os.makedirs(editions_dir, exist_ok=True)
+        for ed in editions:
+            page_path = os.path.join(editions_dir, f"{ed['iso']}.html")
+            with open(page_path, "w", encoding="utf-8") as f:
+                f.write(_generate_edition_page(ed))
 
         subprocess.run(["git", "config", "user.email", "actions@github.com"], cwd=tmpdir, check=True, capture_output=True)
         subprocess.run(["git", "config", "user.name", "GitHub Actions"], cwd=tmpdir, check=True, capture_output=True)
         subprocess.run(["git", "add", "."], cwd=tmpdir, check=True, capture_output=True)
-        subprocess.run(
-            ["git", "commit", "-m", f"briefing {iso}"],
-            cwd=tmpdir, check=True, capture_output=True,
-        )
+        subprocess.run(["git", "commit", "-m", f"briefing {iso}"], cwd=tmpdir, check=True, capture_output=True)
         subprocess.run(["git", "push"], cwd=tmpdir, check=True, capture_output=True)
 
-        pages_url = f"https://ignacio-mts.github.io/estado-de-las-cosas/"
+        edition_url = f"{_PAGES_BASE_URL}/editions/{iso}.html"
         console.print(Panel(
             f"[bold green]Published to GitHub Pages![/bold green]\n"
-            f"URL: [blue]{pages_url}[/blue]",
+            f"Index: [blue]{_PAGES_BASE_URL}/[/blue]\n"
+            f"Edition: [blue]{edition_url}[/blue]",
             title="Publish Web"
         ))
-        return pages_url
+        return edition_url
 
     except subprocess.CalledProcessError as e:
         console.print(f"[bold red]Failed to publish to GitHub Pages: {e.stderr.decode() if e.stderr else e}[/bold red]")
