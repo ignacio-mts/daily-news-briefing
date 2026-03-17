@@ -148,12 +148,23 @@ def _iso_date(folder_name: str) -> str:
     return f"{folder_name[0:4]}-{folder_name[4:6]}-{folder_name[6:8]}"
 
 
+def _pub_time(folder_name: str) -> str:
+    """Returns 'HH:MM' from folder name like '20260317-093446'."""
+    if len(folder_name) >= 13 and "-" in folder_name:
+        t = folder_name.split("-")[1]
+        return f"{t[0:2]}:{t[2:4]}"
+    return ""
+
+
 def _generate_index(editions: list[dict]) -> str:
     rows = ""
     for ed in editions:
+        label = ed['human_date']
+        if ed.get('time'):
+            label += f"<span style='color:#888;font-size:0.85em;margin-left:10px'>{ed['time']}</span>"
         rows += f"""
       <tr>
-        <td><a href="editions/{ed['iso']}.html">{ed['human_date']}</a></td>
+        <td><a href="editions/{ed['iso']}.html">{label}</a></td>
         <td><a href="{ed['pdf']}">Descargar PDF</a></td>
         <td><a href="{ed['mp3']}">Escuchar MP3</a></td>
       </tr>"""
@@ -202,7 +213,7 @@ def _generate_edition_page(ed: dict) -> str:
 </head>
 <body>
 {header}
-  <p class="edition-date">{ed['human_date']}</p>
+  <p class="edition-date">{ed['human_date']}{f"<br><span style='font-size:0.55em;font-weight:normal;color:#888;letter-spacing:0.08em'>{ed['time']}</span>" if ed.get('time') else ""}</p>
   <div class="actions">
     <a class="btn" href="../{ed['pdf']}">Descargar PDF</a>
     <a class="btn" href="../{ed['mp3']}">Escuchar MP3</a>
@@ -280,6 +291,7 @@ def run_publish_web(target_dir: str = None) -> str | None:
             editions.append({
                 "iso": ed_iso,
                 "human_date": _human_date(ed_iso),
+                "time": _pub_time(folder_name) if ed_iso == iso else "",
                 "pdf": pdf_file,
                 "mp3": f"briefing_audio_{ed_iso}.mp3",
             })
