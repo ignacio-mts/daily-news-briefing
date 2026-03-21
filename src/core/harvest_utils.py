@@ -7,6 +7,7 @@ import feedparser
 import dateparser
 import trafilatura
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from typing import Dict, List, Any, Optional
 from src.core.web_harvester import harvest_web_source
 
@@ -33,7 +34,7 @@ def sanitize_filename(name: str) -> str:
 
 def get_harvest_timestamp() -> str:
     """Gets the harvest timestamp from env or uses current time."""
-    return os.getenv("HARVEST_TIMESTAMP", datetime.now().strftime("%Y%m%d-%H%M%S"))
+    return os.getenv("HARVEST_TIMESTAMP", datetime.now(ZoneInfo("America/Buenos_Aires")).strftime("%Y%m%d-%H%M%S"))
 
 def save_single_article(category: str, source_name: str, article: Dict[str, Any]):
     """Saves a single article to a JSON file."""
@@ -73,7 +74,7 @@ def is_recent(entry_date: Optional[datetime]) -> bool:
     # Ensure timezone awareness compatibility
     now = datetime.now(entry_date.tzinfo)
     delta = now - entry_date
-    return delta <= timedelta(hours=48)
+    return delta <= timedelta(hours=24)
 
 HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'

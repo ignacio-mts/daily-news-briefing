@@ -72,7 +72,7 @@ def extract_news_links_with_llm(base_url: str, markdown_content: str) -> List[Di
     prompt = ChatPromptTemplate.from_messages([
         ("system", "You are an expert news curator. Your task is to extract links to news articles from a website's homepage markdown."),
         ("user", """
-        Find all the links to news articles published recently (within the last 48 hours, or what appears to be the most recent news on the page).
+        Find all the links to news articles published recently (within the last 24 hours, or what appears to be the most recent news on the page).
         Ignore links to 'About Us', 'Contact', author profiles, category pages, tags, login pages, or advertisements. 
         Only return links that point to specific, individual news stories or articles.
         

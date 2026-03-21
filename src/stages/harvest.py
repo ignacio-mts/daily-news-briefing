@@ -2,6 +2,7 @@ import os
 import argparse
 import logging
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 
 from rich.console import Console
@@ -33,7 +34,7 @@ def run_harvester(sources: List[str] = None):
     load_dotenv()
             
     # Generate and set timestamp
-    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    timestamp = datetime.now(ZoneInfo("America/Buenos_Aires")).strftime("%Y%m%d-%H%M%S")
     os.environ["HARVEST_TIMESTAMP"] = timestamp
     
     if sources:

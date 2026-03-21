@@ -28,7 +28,7 @@ categories:
   world_news:
     display_name: "Mundo"
 
-    interests: "Geopolitics, elections, significant global events, wars, financial markets."
+    interests: "Geopolítica, elecciones, eventos globales significativos, guerras, mercados financieros."
     feeds:
       - {name: "BBC World", rss: "http://feeds.bbci.co.uk/news/world/rss.xml"}
       - {name: "The Guardian", rss: "https://www.theguardian.com/world/rss"}
@@ -43,7 +43,7 @@ categories:
   technology:
     display_name: "Tecnología"
 
-    interests: "Artificial intelligence, hardware, programming, tech startups, crypto, quantum computing, space exploration, biotechnology, robotics, augmented reality, 3D printing, nanotechnology."
+    interests: "Inteligencia artificial, hardware, programación, startups tecnológicas, criptomonedas, computación cuántica, exploración espacial, biotecnología, robótica, realidad aumentada, impresión 3D, nanotecnología."
     feeds:
       - {name: "Slashdot", rss: "http://rss.slashdot.org/Slashdot/slashdotMain", web: "https://slashdot.org"}
       - {name: "HackerNews", rss: "https://news.ycombinator.com/rss"}
@@ -70,7 +70,7 @@ categories:
   business:
     display_name: "Negocios"
 
-    interests: "Global market shifts, major corporate acquisitions, economic policy trends, crypto regulation."
+    interests: "Cambios en mercados globales, grandes adquisiciones corporativas, tendencias de política económica, regulación cripto."
     feeds:
       - {name: "Investing.com", rss: "https://www.investing.com/rss/news.rss"}
       - {name: "CNBC", rss: "https://www.cnbc.com/id/100003114/device/rss/rss.html"}
