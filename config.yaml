@@ -11,7 +11,7 @@ tts:
 categories:
   argentina:
     display_name: "Argentina"
-    interests: "Economía argentina, política, cultura, deportes, geopolítica. "
+    interests: "Economía argentina, política, cultura, geopolítica. En deportes, solo noticias de alto impacto: títulos importantes, transferencias de primer nivel, resultados clave de selecciones nacionales o clubes argentinos en competencias internacionales. Ignorar resultados de liga menores, crónicas de partidos sin trascendencia, o noticias deportivas de rutina."
     feeds:
       - {name: "TN", rss: "https://tn.com.ar/rss.xml", web: "https://tn.com.ar"}
       - {name: "La Nacion", rss: "https://www.lanacion.com.ar/arc/outboundfeeds/rss/?outputType=xml"}
