@@ -1,10 +1,14 @@
 import logging
 import asyncio
+import threading
 from datetime import datetime, timedelta
 from typing import List, Dict, Any
 from urllib.parse import urljoin
 import os
 import json
+
+# Limit concurrent Playwright/Chromium instances to avoid OOM on constrained runners
+_playwright_semaphore = threading.Semaphore(2)
 
 from playwright.async_api import async_playwright
 from bs4 import BeautifulSoup
@@ -111,15 +115,10 @@ def extract_full_article(url: str) -> str:
 def harvest_web_source(source_name: str, web_url: str) -> List[Dict[str, Any]]:
     """Orchestrates the fallback web scraping process."""
     logger.info(f"Starting web harvest for {source_name} ({web_url})")
-    
-    # 1. Fetch homepage markdown
-    try:
-        loop = asyncio.get_event_loop()
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        
-    markdown_content = loop.run_until_complete(fetch_page_markdown(web_url))
+
+    with _playwright_semaphore:
+        # 1. Fetch homepage markdown
+        markdown_content = asyncio.run(fetch_page_markdown(web_url))
     
     if len(markdown_content) < 100:
         logger.warning(f"Could not retrieve meaningful content from {web_url}")
