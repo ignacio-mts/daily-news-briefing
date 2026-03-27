@@ -32,6 +32,13 @@ class NewsCluster(BaseModel):
 class ClusterList(BaseModel):
     clusters: List[NewsCluster] = Field(description="List of identified news clusters")
 
+class ClusterSummaryItem(BaseModel):
+    cluster_label: int = Field(description="The integer label of the cluster")
+    topic_summary: str = Field(description="Clear, factual 1-sentence summary without clickbait")
+
+class BatchClusterSummaries(BaseModel):
+    summaries: List[ClusterSummaryItem] = Field(description="Summaries for each cluster in the batch")
+
 class SelectedStory(BaseModel):
     cluster_id: str = Field(description="The ID of the selected cluster")
     category: str = Field(description="The best matching category for this story (e.g. 'argentina', 'technology')")
@@ -96,41 +103,54 @@ class LLMClusterMaker:
                     raise e
         raise Exception("Max retries exceeded for rate limit.")
 
-    def _get_cluster_summary(self, articles: List[Dict[str, Any]]) -> str:
-        """Asks the LLM to generate a single-sentence topic summary for a cluster of articles."""
-        class SingleClusterSummary(BaseModel):
-            topic_summary: str = Field(description="Brief 1-sentence summary of what these articles are about")
-            
-        parser = PydanticOutputParser(pydantic_object=SingleClusterSummary)
+    def _get_batch_cluster_summaries(self, batch: Dict[int, List[Dict[str, Any]]]) -> Dict[int, str]:
+        """Asks the LLM to generate 1-sentence summaries for a batch of clusters in a single call.
+
+        Returns a dict mapping cluster label → topic_summary.
+        Falls back to the first article title for any cluster not returned by the LLM.
+        """
+        parser = PydanticOutputParser(pydantic_object=BatchClusterSummaries)
         prompt = ChatPromptTemplate.from_messages([
-            ("system", "You are an expert News Editor. Your task is to write a single-sentence topic summary that describes exactly what event or topic these articles all share in common. Provide ONLY the summary and nothing else."),
-            ("user", """Here are the articles:
-            {articles_text}
-            
-            {format_instructions}
-            """)
+            ("system", (
+                "You are an expert News Editor. For each cluster below, write a clear, factual "
+                "1-sentence summary of what the story is about. Remove all clickbait language, "
+                "vague teasers, and sensationalism. Use the cluster_label exactly as provided."
+            )),
+            ("user", (
+                "Here are the clusters:\n\n"
+                "{clusters_text}\n\n"
+                "{format_instructions}"
+            ))
         ])
-        
-        articles_input = []
-        for a in articles:
-            summary = a.get("summary", "")[:200]
-            articles_input.append(f"Title: {a.get('title')}\\nSummary: {summary}\\n")
-            
-        articles_text = "\\n---\\n".join(articles_input)
-        
+
+        clusters_lines = []
+        for label, arts in batch.items():
+            cluster_text = f"Cluster {label}:"
+            for a in arts:
+                summary_snippet = a.get("summary", "")[:200]
+                cluster_text += f"\n  Title: {a.get('title', '')}\n  Summary: {summary_snippet}"
+            clusters_lines.append(cluster_text)
+        clusters_text = "\n\n---\n\n".join(clusters_lines)
+
+        # Build fallback dict in case LLM fails or omits some clusters
+        fallback = {label: arts[0].get("title", "Unknown Event") for label, arts in batch.items()}
+
         try:
-           result = self._retry_with_backoff(
-               (prompt | self.llm | parser).invoke,
-               input={
-                   "articles_text": articles_text,
-                   "format_instructions": parser.get_format_instructions()
-               }
-           )
-           return result.topic_summary
+            result = self._retry_with_backoff(
+                (prompt | self.llm | parser).invoke,
+                input={
+                    "clusters_text": clusters_text,
+                    "format_instructions": parser.get_format_instructions(),
+                }
+            )
+            summaries = fallback.copy()
+            for item in result.summaries:
+                if item.cluster_label in summaries:
+                    summaries[item.cluster_label] = item.topic_summary
+            return summaries
         except Exception as e:
-           logger.error(f"Failed to generate summary for cluster: {e}")
-           # Fallback summary
-           return articles[0].get("title", "Unknown Event")
+            logger.error(f"Failed to generate batch summaries: {e}")
+            return fallback
 
     def cluster_articles(self, articles: List[Dict[str, Any]], strategy: str = "local_embeddings", console: Optional["RichConsole"] = None) -> List[NewsCluster]:
         """Routes cluster article execution based on the chosen strategy."""
@@ -297,57 +317,56 @@ class LLMClusterMaker:
                 
             if console:
                  console.print(f"  ✅ Mathematical clustering found [green]{len(clusters_dict)}[/green] distinct groups.")
-                 
-            # 3. LLM Naming (Get summaries for the clusters)
+
+            # 3. LLM Naming (batch all clusters into few calls instead of 1 call per cluster)
+            BATCH_SIZE = 50
+            labels_list = list(clusters_dict.keys())
+            batches = [
+                {label: clusters_dict[label] for label in labels_list[i:i + BATCH_SIZE]}
+                for i in range(0, len(labels_list), BATCH_SIZE)
+            ]
+            n_batches = len(batches)
             if console:
-                with console.status(f"[bold green]  🤖 Generating topic summaries using LLM concurrently...[/bold green]"):
-                    # Parallelize LLM calls for summarizing
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
-                        future_to_label = {
-                            executor.submit(self._get_cluster_summary, cluster_arts): (label, cluster_arts)
-                            for label, cluster_arts in clusters_dict.items()
+                console.print(
+                    f"  🤖 Generating topic summaries: [yellow]{len(clusters_dict)}[/yellow] clusters "
+                    f"→ [yellow]{n_batches}[/yellow] batch(es) of up to {BATCH_SIZE}"
+                )
+
+            # Dict to collect label → summary across all batches
+            summaries_map: Dict[int, str] = {}
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+                future_to_batch_idx = {
+                    executor.submit(self._get_batch_cluster_summaries, batch): idx
+                    for idx, batch in enumerate(batches)
+                }
+                for future in concurrent.futures.as_completed(future_to_batch_idx):
+                    batch_idx = future_to_batch_idx[future]
+                    try:
+                        batch_summaries = future.result()
+                    except Exception as exc:
+                        logger.error(f"Batch {batch_idx + 1}/{n_batches} failed: {exc}")
+                        # Fallback: use first article title for each cluster in the failed batch
+                        batch_summaries = {
+                            label: arts[0].get("title", "Unknown Event")
+                            for label, arts in batches[batch_idx].items()
                         }
-                        
-                        for future in concurrent.futures.as_completed(future_to_label):
-                            label, cluster_arts = future_to_label[future]
-                            art_ids = [a['temp_id'] for a in cluster_arts]
-                            try:
-                                summary = future.result()
-                            except Exception as exc:
-                                logger.error(f"Cluster summary generated an exception: {exc}")
-                                summary = cluster_arts[0].get("title", "Unknown Event")
-                                
-                            nc = NewsCluster(
-                                id="TEMP", # Will be sequentially assigned at the end
-                                topic_summary=summary,
-                                article_ids=art_ids
-                            )
-                            all_clusters.append(nc)
-                            
-                            if console:
-                                console.print(f"     [dim]• {summary[:80]} ({len(art_ids)} articles)[/dim]")
-            else:
-                 with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
-                    future_to_label = {
-                        executor.submit(self._get_cluster_summary, cluster_arts): (label, cluster_arts)
-                        for label, cluster_arts in clusters_dict.items()
-                    }
-                    
-                    for future in concurrent.futures.as_completed(future_to_label):
-                        label, cluster_arts = future_to_label[future]
-                        art_ids = [a['temp_id'] for a in cluster_arts]
-                        try:
-                            summary = future.result()
-                        except Exception as exc:
-                            logger.error(f"Cluster summary generated an exception: {exc}")
-                            summary = cluster_arts[0].get("title", "Unknown Event")
-                            
-                        nc = NewsCluster(
-                            id="TEMP",
-                            topic_summary=summary,
-                            article_ids=art_ids
-                        )
-                        all_clusters.append(nc)
+                    summaries_map.update(batch_summaries)
+                    if console:
+                        console.print(f"     [dim]✓ Batch {batch_idx + 1}/{n_batches} done[/dim]")
+
+            # Build NewsCluster objects using the collected summaries
+            for label, cluster_arts in clusters_dict.items():
+                art_ids = [a['temp_id'] for a in cluster_arts]
+                summary = summaries_map.get(label, cluster_arts[0].get("title", "Unknown Event"))
+                nc = NewsCluster(
+                    id="TEMP",
+                    topic_summary=summary,
+                    article_ids=art_ids
+                )
+                all_clusters.append(nc)
+                if console:
+                    console.print(f"     [dim]• {summary[:80]} ({len(art_ids)} articles)[/dim]")
                 
         # 4. Sanitize IDs to 4-digit format sequentially across ALL categories
         for idx, cluster in enumerate(all_clusters, start=1):
