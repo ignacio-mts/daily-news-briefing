@@ -4,6 +4,7 @@ import json
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_openai import ChatOpenAI
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import PydanticOutputParser
 import time
@@ -85,6 +86,9 @@ class LLMClusterMaker:
         self._embedding_model_name = embedding_model_name
         self.embeddings_model = None  # lazy-loaded when local_embeddings strategy is used
 
+        openai_key = os.getenv("OPENAI_API_KEY")
+        self.fallback_llm = ChatOpenAI(model="gpt-4o-mini", api_key=openai_key, temperature=0.0) if openai_key else None
+
     def _retry_with_backoff(self, func, **kwargs):
         max_retries = 5
         base_delay = 10
@@ -135,21 +139,33 @@ class LLMClusterMaker:
         # Build fallback dict in case LLM fails or omits some clusters
         fallback = {label: arts[0].get("title", "Unknown Event") for label, arts in batch.items()}
 
-        try:
-            result = self._retry_with_backoff(
-                (prompt | self.llm | parser).invoke,
-                input={
-                    "clusters_text": clusters_text,
-                    "format_instructions": parser.get_format_instructions(),
-                }
-            )
+        invoke_input = {
+            "clusters_text": clusters_text,
+            "format_instructions": parser.get_format_instructions(),
+        }
+
+        def _parse_result(result) -> Dict[int, str]:
             summaries = fallback.copy()
             for item in result.summaries:
                 if item.cluster_label in summaries:
                     summaries[item.cluster_label] = item.topic_summary
             return summaries
-        except Exception as e:
-            logger.error(f"Failed to generate batch summaries: {e}")
+
+        try:
+            result = self._retry_with_backoff(
+                (prompt | self.llm | parser).invoke,
+                input=invoke_input,
+            )
+            return _parse_result(result)
+        except Exception as gemini_err:
+            logger.error(f"Gemini batch summaries failed: {gemini_err}")
+            if self.fallback_llm is not None:
+                logger.warning("Falling back to OpenAI for batch summaries...")
+                try:
+                    result = (prompt | self.fallback_llm | parser).invoke(invoke_input)
+                    return _parse_result(result)
+                except Exception as openai_err:
+                    logger.error(f"OpenAI fallback also failed: {openai_err}")
             return fallback
 
     def cluster_articles(self, articles: List[Dict[str, Any]], strategy: str = "local_embeddings", console: Optional["RichConsole"] = None) -> List[NewsCluster]:
