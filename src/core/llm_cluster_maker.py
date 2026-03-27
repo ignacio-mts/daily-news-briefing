@@ -498,13 +498,37 @@ class LLMClusterMaker:
                     if console:
                         console.print(f"     [dim]✓ Batch {batch_idx + 1}/{n_batches} done[/dim]")
 
-            # Build NewsCluster objects using the collected summaries
-            missing = [label for label in clusters_dict if label not in summaries_map]
-            if missing:
-                raise Exception(
-                    f"LLM response missing summaries for {len(missing)} cluster(s) in category '{category}'. "
-                    "Cannot fall back to original titles (clickbait)."
+            # Retry any clusters the LLM omitted from its responses (model sometimes
+            # drops items from large batches). One retry pass with smaller batches.
+            missing_labels = [label for label in clusters_dict if label not in summaries_map]
+            if missing_labels:
+                logger.warning(
+                    f"{len(missing_labels)} cluster(s) missing from LLM responses in '{category}' — retrying."
                 )
+                if console:
+                    console.print(
+                        f"  [yellow]⚠ Retrying {len(missing_labels)} missing cluster(s)...[/yellow]"
+                    )
+                RETRY_BATCH_SIZE = 10
+                retry_batches = [
+                    {label: clusters_dict[label] for label in missing_labels[i:i + RETRY_BATCH_SIZE]}
+                    for i in range(0, len(missing_labels), RETRY_BATCH_SIZE)
+                ]
+                with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
+                    retry_futures = {
+                        executor.submit(self._get_batch_cluster_summaries, b): b
+                        for b in retry_batches
+                    }
+                    for future in concurrent.futures.as_completed(retry_futures):
+                        summaries_map.update(future.result())
+
+                still_missing = [label for label in clusters_dict if label not in summaries_map]
+                if still_missing:
+                    raise Exception(
+                        f"LLM response still missing summaries for {len(still_missing)} cluster(s) "
+                        f"in category '{category}' after retry. Cannot fall back to original titles."
+                    )
+
             for label, cluster_arts in clusters_dict.items():
                 art_ids = [a['temp_id'] for a in cluster_arts]
                 summary = summaries_map[label]
