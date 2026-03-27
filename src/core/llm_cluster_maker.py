@@ -335,7 +335,7 @@ class LLMClusterMaker:
                  console.print(f"  ✅ Mathematical clustering found [green]{len(clusters_dict)}[/green] distinct groups.")
 
             # 3. LLM Naming (batch all clusters into few calls instead of 1 call per cluster)
-            BATCH_SIZE = 50
+            BATCH_SIZE = 20
             labels_list = list(clusters_dict.keys())
             batches = [
                 {label: clusters_dict[label] for label in labels_list[i:i + BATCH_SIZE]}
