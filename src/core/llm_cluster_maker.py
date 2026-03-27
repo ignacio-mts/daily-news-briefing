@@ -1,6 +1,7 @@
 import os
 import logging
 import json
+import threading
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -89,6 +90,28 @@ class LLMClusterMaker:
         openai_key = os.getenv("OPENAI_API_KEY")
         self.fallback_llm = ChatOpenAI(model="gpt-4o-mini", api_key=openai_key, temperature=0.0) if openai_key else None
 
+        # Circuit breaker: tracks which provider is currently active for batch summaries.
+        # Switches from "gemini" to "openai" on the first 429 and stays there.
+        self._active_provider = "gemini"
+        self._provider_lock = threading.Lock()
+
+    def _is_rate_limit_error(self, e: Exception) -> bool:
+        s = str(e).upper()
+        return "429" in s or "RESOURCE_EXHAUSTED" in s or "TOO MANY REQUESTS" in s or "RATE_LIMIT" in s
+
+    def _get_active_llm(self):
+        with self._provider_lock:
+            if self._active_provider == "openai" and self.fallback_llm is not None:
+                return self.fallback_llm, "OpenAI"
+            return self.llm, "Gemini"
+
+    def _trip_to_openai(self):
+        """Switch the active provider to OpenAI. No-op if already switched."""
+        with self._provider_lock:
+            if self._active_provider == "gemini":
+                self._active_provider = "openai"
+                logger.warning("Circuit breaker: Gemini rate limited — switching to OpenAI for all remaining batches.")
+
     def _retry_with_backoff(self, func, **kwargs):
         max_retries = 5
         base_delay = 10
@@ -108,10 +131,14 @@ class LLMClusterMaker:
         raise Exception("Max retries exceeded for rate limit.")
 
     def _get_batch_cluster_summaries(self, batch: Dict[int, List[Dict[str, Any]]]) -> Dict[int, str]:
-        """Asks the LLM to generate 1-sentence summaries for a batch of clusters in a single call.
+        """Generate 1-sentence summaries for a batch of clusters in a single LLM call.
+
+        Uses a circuit-breaker pattern: starts with the active provider (Gemini by default).
+        On the first 429 from Gemini, atomically switches all subsequent batches to OpenAI.
+        No retry loops — fail fast and route.
 
         Returns a dict mapping cluster label → topic_summary.
-        Falls back to the first article title for any cluster not returned by the LLM.
+        Raises if all available providers fail.
         """
         parser = PydanticOutputParser(pydantic_object=BatchClusterSummaries)
         prompt = ChatPromptTemplate.from_messages([
@@ -136,9 +163,6 @@ class LLMClusterMaker:
             clusters_lines.append(cluster_text)
         clusters_text = "\n\n---\n\n".join(clusters_lines)
 
-        # Build fallback dict in case LLM fails or omits some clusters
-        fallback = {label: arts[0].get("title", "Unknown Event") for label, arts in batch.items()}
-
         invoke_input = {
             "clusters_text": clusters_text,
             "format_instructions": parser.get_format_instructions(),
@@ -151,22 +175,22 @@ class LLMClusterMaker:
                     summaries[item.cluster_label] = item.topic_summary
             return summaries
 
-        try:
-            result = self._retry_with_backoff(
-                (prompt | self.llm | parser).invoke,
-                input=invoke_input,
-            )
+        def _try(llm, provider_name: str) -> Dict[int, str]:
+            result = (prompt | llm | parser).invoke(invoke_input)
             return _parse_result(result)
-        except Exception as gemini_err:
-            logger.error(f"Gemini batch summaries failed: {gemini_err}")
-            if self.fallback_llm is not None:
-                logger.warning("Falling back to OpenAI for batch summaries...")
-                try:
-                    result = (prompt | self.fallback_llm | parser).invoke(invoke_input)
-                    return _parse_result(result)
-                except Exception as openai_err:
-                    logger.error(f"OpenAI fallback also failed: {openai_err}")
-            raise Exception(f"All providers failed for batch summary. Gemini: {gemini_err}")
+
+        active_llm, active_name = self._get_active_llm()
+        try:
+            return _try(active_llm, active_name)
+        except Exception as primary_err:
+            if self._is_rate_limit_error(primary_err) and active_name == "Gemini":
+                self._trip_to_openai()
+                if self.fallback_llm is not None:
+                    try:
+                        return _try(self.fallback_llm, "OpenAI")
+                    except Exception as openai_err:
+                        raise Exception(f"Both providers failed. Gemini: {primary_err} | OpenAI: {openai_err}")
+            raise Exception(f"{active_name} batch failed: {primary_err}")
 
     def cluster_articles(self, articles: List[Dict[str, Any]], strategy: str = "local_embeddings", console: Optional["RichConsole"] = None) -> List[NewsCluster]:
         """Routes cluster article execution based on the chosen strategy."""
@@ -351,7 +375,7 @@ class LLMClusterMaker:
             # Dict to collect label → summary across all batches
             summaries_map: Dict[int, str] = {}
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
                 future_to_batch_idx = {
                     executor.submit(self._get_batch_cluster_summaries, batch): idx
                     for idx, batch in enumerate(batches)
