@@ -18,21 +18,33 @@ jobs:
           python-version: '3.13'
 
       - name: Install system deps
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y ffmpeg libpango-1.0-0 libpangoft2-1.0-0
-
-      - name: Cache uv virtualenv
-        uses: actions/cache@v4
+        uses: awalsh128/cache-apt-pkgs-action@latest
         with:
-          path: .venv
-          key: venv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+          packages: ffmpeg libpango-1.0-0 libpangoft2-1.0-0
+          version: 1.0
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
 
       - name: Install Python deps
-        run: pip install uv && uv sync --extra local-embeddings
+        run: uv sync --extra local-embeddings
 
-      - name: Install Playwright
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        id: playwright-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+
+      - name: Install Playwright (full, including browser download)
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: uv run playwright install --with-deps chromium
+
+      - name: Install Playwright system deps (browser already cached)
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: uv run playwright install-deps chromium
 
       - name: Run pipeline
         env:
