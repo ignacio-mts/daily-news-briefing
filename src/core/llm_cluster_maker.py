@@ -145,9 +145,9 @@ class LLMClusterMaker:
         }
 
         def _parse_result(result) -> Dict[int, str]:
-            summaries = fallback.copy()
+            summaries = {}
             for item in result.summaries:
-                if item.cluster_label in summaries:
+                if item.cluster_label in batch:
                     summaries[item.cluster_label] = item.topic_summary
             return summaries
 
@@ -166,7 +166,7 @@ class LLMClusterMaker:
                     return _parse_result(result)
                 except Exception as openai_err:
                     logger.error(f"OpenAI fallback also failed: {openai_err}")
-            return fallback
+            raise Exception(f"All providers failed for batch summary. Gemini: {gemini_err}")
 
     def cluster_articles(self, articles: List[Dict[str, Any]], strategy: str = "local_embeddings", console: Optional["RichConsole"] = None) -> List[NewsCluster]:
         """Routes cluster article execution based on the chosen strategy."""
@@ -358,15 +358,8 @@ class LLMClusterMaker:
                 }
                 for future in concurrent.futures.as_completed(future_to_batch_idx):
                     batch_idx = future_to_batch_idx[future]
-                    try:
-                        batch_summaries = future.result()
-                    except Exception as exc:
-                        logger.error(f"Batch {batch_idx + 1}/{n_batches} failed: {exc}")
-                        # Fallback: use first article title for each cluster in the failed batch
-                        batch_summaries = {
-                            label: arts[0].get("title", "Unknown Event")
-                            for label, arts in batches[batch_idx].items()
-                        }
+                    # Let the exception propagate — no fallback to original titles
+                    batch_summaries = future.result()
                     summaries_map.update(batch_summaries)
                     if console:
                         console.print(f"     [dim]✓ Batch {batch_idx + 1}/{n_batches} done[/dim]")

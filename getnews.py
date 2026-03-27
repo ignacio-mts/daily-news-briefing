@@ -10,7 +10,7 @@ from src.stages.redact import run_redact
 from src.stages.publish import run_publish
 from src.stages.write_script import run_write_script
 from src.stages.make_audio import run_make_audio
-from src.stages.email_deliver import run_email_deliver
+from src.stages.email_deliver import run_email_deliver, send_failure_notification
 from src.stages.publish_web import run_publish_web
 
 console = Console()
@@ -26,6 +26,11 @@ def main():
 
     target_dir = args.dir
 
+    def fail(stage: str, detail: str = ""):
+        msg = f"Pipeline stopped: {stage} failed."
+        console.print(f"[bold red]{msg}[/bold red]")
+        send_failure_notification(stage, detail or msg)
+
     if not target_dir:
         # Phase 1: Harvest
         if args.test:
@@ -33,25 +38,29 @@ def main():
         else:
             target_dir = run_harvester()
         if not target_dir:
-            console.print("[bold red]Pipeline stopped: Harvesting failed.[/bold red]")
+            fail("Harvest")
             return
 
     # Phase 2: Cluster
-    cluster_output = run_cluster(target_dir, args.strategy)
+    try:
+        cluster_output = run_cluster(target_dir, args.strategy)
+    except Exception as e:
+        fail("Cluster", str(e))
+        return
     if not cluster_output:
-        console.print("[bold red]Pipeline stopped: Clustering failed.[/bold red]")
+        fail("Cluster")
         return
 
     # Phase 3: Select
     select_output = run_select(target_dir)
     if not select_output:
-        console.print("[bold red]Pipeline stopped: Selection failed.[/bold red]")
+        fail("Select")
         return
 
     # Phase 4: Redact
     redact_output = run_redact(target_dir)
     if not redact_output:
-        console.print("[bold red]Pipeline stopped: Redaction failed.[/bold red]")
+        fail("Redact")
         return
 
     # Phase 5 (parallel): Publish + Write Radio Script
@@ -66,16 +75,16 @@ def main():
         script_output = future_script.result()
 
     if not publish_output:
-        console.print("[bold red]Pipeline stopped: Publishing failed.[/bold red]")
+        fail("Publish")
         return
     if not script_output:
-        console.print("[bold red]Pipeline stopped: Script writing failed.[/bold red]")
+        fail("Script writing")
         return
 
     # Phase 6: TTS Audio
     audio_output = run_make_audio(target_dir)
     if not audio_output:
-        console.print("[bold red]Pipeline stopped: Audio generation failed.[/bold red]")
+        fail("Audio generation")
         return
 
     # Phase 7 (parallel): Email delivery + GitHub Pages publish

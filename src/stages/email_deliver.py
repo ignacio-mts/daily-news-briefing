@@ -120,6 +120,47 @@ def run_email_deliver(target_dir: str = None) -> str | None:
         return None
 
 
+def send_failure_notification(stage: str, error: str) -> bool:
+    """Sends a plain-text email notifying that the pipeline failed at a given stage.
+
+    Returns True on success, False on failure.
+    """
+    load_dotenv()
+    sender    = os.getenv("GMAIL_SENDER")
+    password  = os.getenv("GMAIL_APP_PASSWORD")
+    recipient = os.getenv("GMAIL_RECIPIENT")
+
+    if not all([sender, password, recipient]):
+        console.print("[bold red]Cannot send failure notification: missing GMAIL_* env vars.[/bold red]")
+        return False
+
+    from datetime import date
+    today = date.today()
+    subject_date = f"{_DAYS_ES[today.weekday()].capitalize()} {today.day} de {_MONTHS_ES[today.month]} de {today.year}"
+
+    msg = MIMEMultipart()
+    msg["From"]    = sender
+    msg["To"]      = recipient
+    msg["Subject"] = f"⚠️ El estado de las cosas — falla en el pipeline ({subject_date})"
+
+    body = (
+        f"El pipeline del {subject_date} falló en la etapa: {stage}\n\n"
+        f"Error:\n{error}\n\n"
+        "No se generó el briefing de hoy."
+    )
+    msg.attach(MIMEText(body, "plain", "utf-8"))
+
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+            server.login(sender, password)
+            server.sendmail(sender, recipient, msg.as_string())
+        console.print(f"[bold yellow]Failure notification sent to {recipient}.[/bold yellow]")
+        return True
+    except Exception as e:
+        console.print(f"[bold red]Could not send failure notification: {e}[/bold red]")
+        return False
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run the email_deliver stage directly.")
     parser.add_argument("--dir", help="Path to raw_news directory (default: latest)")
