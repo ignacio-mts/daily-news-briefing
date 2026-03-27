@@ -21,6 +21,110 @@ from rich.progress import Progress, SpinnerColumn, BarColumn, TextColumn, TimeEl
 # Setup logging
 logger = logging.getLogger("news_briefing")
 
+
+# ---------------------------------------------------------------------------
+# Provider pool — extensible circuit breaker with time-based recovery
+# ---------------------------------------------------------------------------
+
+class _ProviderEntry:
+    """One LLM provider tracked by the pool."""
+
+    def __init__(self, llm, name: str):
+        self.llm = llm
+        self.name = name
+        self._failed_at: Optional[float] = None
+
+    @property
+    def is_available(self) -> bool:
+        return self._failed_at is None
+
+    @property
+    def failed_at(self) -> Optional[float]:
+        return self._failed_at
+
+    def mark_failed(self):
+        self._failed_at = time.time()
+
+    def recover(self):
+        self._failed_at = None
+
+
+class _ProviderPool:
+    """Thread-safe provider pool with circuit breaker and RPM recovery.
+
+    Rotation policy:
+      1. Try the active provider.
+      2. On 429: mark it failed, advance to the next available provider.
+      3. If all providers are failed: wait until RECOVERY_WAIT seconds have
+         elapsed since the *earliest* failure (RPM window resets), then mark
+         all as recovered and allow one more full rotation.
+      4. If all providers fail again after recovery: raise — daily quota hit.
+
+    To add a new provider: append a _ProviderEntry to the list passed at init.
+    """
+
+    RECOVERY_WAIT = 60  # seconds — typical RPM window
+
+    def __init__(self, providers: List["_ProviderEntry"]):
+        self._providers = providers
+        self._lock = threading.Lock()
+        self._active_idx = 0
+
+    def get_active(self) -> Optional["_ProviderEntry"]:
+        """Return the current active provider, or None if all are failed."""
+        with self._lock:
+            for i in range(len(self._providers)):
+                idx = (self._active_idx + i) % len(self._providers)
+                if self._providers[idx].is_available:
+                    self._active_idx = idx
+                    return self._providers[idx]
+            return None
+
+    def on_rate_limit(self, failed: "_ProviderEntry") -> Optional["_ProviderEntry"]:
+        """Mark *failed* as rate-limited and return the next available provider.
+
+        If another thread already marked it failed, just return whatever is
+        currently active. Returns None when all providers are exhausted.
+        """
+        with self._lock:
+            if not failed.is_available:
+                # Another thread already handled this — return current active
+                for i in range(len(self._providers)):
+                    idx = (self._active_idx + i) % len(self._providers)
+                    if self._providers[idx].is_available:
+                        self._active_idx = idx
+                        return self._providers[idx]
+                return None
+
+            failed.mark_failed()
+            logger.warning(f"Circuit breaker: {failed.name} rate limited.")
+            for i in range(1, len(self._providers) + 1):
+                idx = (self._active_idx + i) % len(self._providers)
+                if self._providers[idx].is_available:
+                    self._active_idx = idx
+                    logger.warning(f"  → Switching to {self._providers[idx].name} for remaining batches.")
+                    return self._providers[idx]
+            return None
+
+    def wait_for_recovery(self):
+        """Block until the RPM window resets, then mark all providers as recovered."""
+        with self._lock:
+            if any(p.is_available for p in self._providers):
+                return
+            earliest = min(p.failed_at for p in self._providers if p.failed_at is not None)
+
+        elapsed = time.time() - earliest
+        wait = self.RECOVERY_WAIT - elapsed
+        if wait > 0:
+            logger.warning(f"All LLM providers rate limited. Waiting {wait:.0f}s for RPM window reset...")
+            time.sleep(wait)
+
+        with self._lock:
+            for p in self._providers:
+                p.recover()
+            self._active_idx = 0
+        logger.info("Recovery complete — retrying all providers.")
+
 # --- Data Models ---
 class ArticleRef(BaseModel):
     id: int = Field(description="The numeric ID of the article")
@@ -78,7 +182,7 @@ class LLMClusterMaker:
         api_key = os.getenv("GOOGLE_API_KEY")
         if not api_key:
             raise ValueError("GOOGLE_API_KEY not set")
-        
+
         self.llm = ChatGoogleGenerativeAI(
             model=model_name,
             google_api_key=api_key,
@@ -87,30 +191,20 @@ class LLMClusterMaker:
         self._embedding_model_name = embedding_model_name
         self.embeddings_model = None  # lazy-loaded when local_embeddings strategy is used
 
+        # Build the provider pool. Add more providers here to extend routing.
+        providers: List[_ProviderEntry] = [_ProviderEntry(self.llm, "Gemini")]
         openai_key = os.getenv("OPENAI_API_KEY")
-        self.fallback_llm = ChatOpenAI(model="gpt-4o-mini", api_key=openai_key, temperature=0.0) if openai_key else None
+        if openai_key:
+            providers.append(_ProviderEntry(
+                ChatOpenAI(model="gpt-4o-mini", api_key=openai_key, temperature=0.0),
+                "OpenAI",
+            ))
+        self._pool = _ProviderPool(providers)
 
-        # Circuit breaker: tracks which provider is currently active for batch summaries.
-        # Switches from "gemini" to "openai" on the first 429 and stays there.
-        self._active_provider = "gemini"
-        self._provider_lock = threading.Lock()
-
-    def _is_rate_limit_error(self, e: Exception) -> bool:
+    @staticmethod
+    def _is_rate_limit_error(e: Exception) -> bool:
         s = str(e).upper()
         return "429" in s or "RESOURCE_EXHAUSTED" in s or "TOO MANY REQUESTS" in s or "RATE_LIMIT" in s
-
-    def _get_active_llm(self):
-        with self._provider_lock:
-            if self._active_provider == "openai" and self.fallback_llm is not None:
-                return self.fallback_llm, "OpenAI"
-            return self.llm, "Gemini"
-
-    def _trip_to_openai(self):
-        """Switch the active provider to OpenAI. No-op if already switched."""
-        with self._provider_lock:
-            if self._active_provider == "gemini":
-                self._active_provider = "openai"
-                logger.warning("Circuit breaker: Gemini rate limited — switching to OpenAI for all remaining batches.")
 
     def _retry_with_backoff(self, func, **kwargs):
         max_retries = 5
@@ -133,12 +227,13 @@ class LLMClusterMaker:
     def _get_batch_cluster_summaries(self, batch: Dict[int, List[Dict[str, Any]]]) -> Dict[int, str]:
         """Generate 1-sentence summaries for a batch of clusters in a single LLM call.
 
-        Uses a circuit-breaker pattern: starts with the active provider (Gemini by default).
-        On the first 429 from Gemini, atomically switches all subsequent batches to OpenAI.
-        No retry loops — fail fast and route.
+        Routing via _ProviderPool:
+          - Try the active provider. On 429 → rotate to the next one immediately.
+          - If all providers are exhausted → wait for RPM window reset (60s) and
+            retry the full rotation once.
+          - If all fail again after recovery → raise (daily quota exhausted).
 
-        Returns a dict mapping cluster label → topic_summary.
-        Raises if all available providers fail.
+        Raises on unrecoverable failure. Never returns clickbait original titles.
         """
         parser = PydanticOutputParser(pydantic_object=BatchClusterSummaries)
         prompt = ChatPromptTemplate.from_messages([
@@ -161,36 +256,41 @@ class LLMClusterMaker:
                 summary_snippet = a.get("summary", "")[:200]
                 cluster_text += f"\n  Title: {a.get('title', '')}\n  Summary: {summary_snippet}"
             clusters_lines.append(cluster_text)
-        clusters_text = "\n\n---\n\n".join(clusters_lines)
 
         invoke_input = {
-            "clusters_text": clusters_text,
+            "clusters_text": "\n\n---\n\n".join(clusters_lines),
             "format_instructions": parser.get_format_instructions(),
         }
 
-        def _parse_result(result) -> Dict[int, str]:
-            summaries = {}
-            for item in result.summaries:
-                if item.cluster_label in batch:
-                    summaries[item.cluster_label] = item.topic_summary
-            return summaries
+        def _invoke(provider: _ProviderEntry) -> Dict[int, str]:
+            result = (prompt | provider.llm | parser).invoke(invoke_input)
+            return {
+                item.cluster_label: item.topic_summary
+                for item in result.summaries
+                if item.cluster_label in batch
+            }
 
-        def _try(llm, provider_name: str) -> Dict[int, str]:
-            result = (prompt | llm | parser).invoke(invoke_input)
-            return _parse_result(result)
+        recovered = False  # allow at most one recovery wait per batch
+        while True:
+            provider = self._pool.get_active()
 
-        active_llm, active_name = self._get_active_llm()
-        try:
-            return _try(active_llm, active_name)
-        except Exception as primary_err:
-            if self._is_rate_limit_error(primary_err) and active_name == "Gemini":
-                self._trip_to_openai()
-                if self.fallback_llm is not None:
-                    try:
-                        return _try(self.fallback_llm, "OpenAI")
-                    except Exception as openai_err:
-                        raise Exception(f"Both providers failed. Gemini: {primary_err} | OpenAI: {openai_err}")
-            raise Exception(f"{active_name} batch failed: {primary_err}")
+            if provider is None:
+                if recovered:
+                    raise Exception(
+                        "All LLM providers exhausted even after RPM recovery — daily quota reached."
+                    )
+                self._pool.wait_for_recovery()
+                recovered = True
+                continue
+
+            try:
+                return _invoke(provider)
+            except Exception as e:
+                if self._is_rate_limit_error(e):
+                    self._pool.on_rate_limit(provider)
+                    # Loop: get_active() will return next provider or None
+                else:
+                    raise Exception(f"{provider.name} batch failed (non-rate-limit): {e}")
 
     def cluster_articles(self, articles: List[Dict[str, Any]], strategy: str = "local_embeddings", console: Optional["RichConsole"] = None) -> List[NewsCluster]:
         """Routes cluster article execution based on the chosen strategy."""
