@@ -107,13 +107,18 @@ class _ProviderPool:
             return None
 
     def wait_for_recovery(self):
-        """Block until the RPM window resets, then mark all providers as recovered."""
+        """Block until ALL providers' RPM windows have reset, then mark all as recovered.
+
+        Waits from the LATEST failure so every provider gets the full RECOVERY_WAIT
+        before being retried. (Waiting from the earliest would leave the last-failed
+        provider with less than its full window.)
+        """
         with self._lock:
             if any(p.is_available for p in self._providers):
                 return
-            earliest = min(p.failed_at for p in self._providers if p.failed_at is not None)
+            latest = max(p.failed_at for p in self._providers if p.failed_at is not None)
 
-        elapsed = time.time() - earliest
+        elapsed = time.time() - latest
         wait = self.RECOVERY_WAIT - elapsed
         if wait > 0:
             logger.warning(f"All LLM providers rate limited. Waiting {wait:.0f}s for RPM window reset...")
@@ -270,17 +275,22 @@ class LLMClusterMaker:
                 if item.cluster_label in batch
             }
 
-        recovered = False  # allow at most one recovery wait per batch
+        # Each recovery cycle waits 60s and retries ALL providers. Allow up to
+        # len(pool) cycles so every provider gets at least one retry-after-60s.
+        # Only raise if all fail again after the maximum number of recovery attempts.
+        MAX_RECOVERIES = len(self._pool._providers)
+        recovery_count = 0
         while True:
             provider = self._pool.get_active()
 
             if provider is None:
-                if recovered:
+                if recovery_count >= MAX_RECOVERIES:
                     raise Exception(
-                        "All LLM providers exhausted even after RPM recovery — daily quota reached."
+                        f"All LLM providers exhausted after {recovery_count} recovery attempt(s) — "
+                        "daily quota likely reached."
                     )
                 self._pool.wait_for_recovery()
-                recovered = True
+                recovery_count += 1
                 continue
 
             try:
@@ -489,9 +499,15 @@ class LLMClusterMaker:
                         console.print(f"     [dim]✓ Batch {batch_idx + 1}/{n_batches} done[/dim]")
 
             # Build NewsCluster objects using the collected summaries
+            missing = [label for label in clusters_dict if label not in summaries_map]
+            if missing:
+                raise Exception(
+                    f"LLM response missing summaries for {len(missing)} cluster(s) in category '{category}'. "
+                    "Cannot fall back to original titles (clickbait)."
+                )
             for label, cluster_arts in clusters_dict.items():
                 art_ids = [a['temp_id'] for a in cluster_arts]
-                summary = summaries_map.get(label, cluster_arts[0].get("title", "Unknown Event"))
+                summary = summaries_map[label]
                 nc = NewsCluster(
                     id="TEMP",
                     topic_summary=summary,
