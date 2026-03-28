@@ -60,11 +60,41 @@ Crear un archivo `.env` en la raíz:
 
 ```env
 GOOGLE_API_KEY=...        # Gemini API (LLM + TTS)
+OPENAI_API_KEY=...        # OpenAI API — fallback automático si Gemini falla
 GMAIL_SENDER=...          # Dirección Gmail remitente
 GMAIL_APP_PASSWORD=...    # App password de Gmail
 GMAIL_RECIPIENT=...       # Destinatario del email
 PAGES_PAT=...             # GitHub PAT con acceso a estado-de-las-cosas
 ```
+
+## Agregar un nuevo stage con LLM
+
+Todos los stages que usan LLM deben pasar por `ProviderPool` para tener fallback automático a OpenAI cuando Gemini alcanza su límite de RPM o su cuota diaria.
+
+```python
+from src.core.provider_pool import build_provider_pool
+
+class MiNuevoStage:
+    def __init__(self):
+        # Gemini como primario, OpenAI como fallback automático
+        self._pool = build_provider_pool(gemini_model="gemini-flash-latest")
+
+    def run(self, data):
+        prompt = ChatPromptTemplate.from_messages([...])
+        parser = PydanticOutputParser(pydantic_object=MiModelo)
+        invoke_input = {...}
+
+        return self._pool.invoke(
+            lambda p: (prompt | p.llm | parser).invoke(invoke_input),
+            error_prefix="Mi stage: ",
+        )
+```
+
+El pool maneja automáticamente:
+- **Rotación instantánea**: al primer error 429 o `RESOURCE_EXHAUSTED`, pasa al siguiente provider sin reintentar.
+- **Recuperación RPM**: si todos los providers están agotados, espera 60 segundos (contados desde la *última* falla) y reintenta la rotación completa.
+- **Falla definitiva**: si todos los providers siguen fallando después de N ciclos de recuperación (N = cantidad de providers), lanza excepción → se envía email de notificación de fallo.
+- **Thread-safe**: funciona correctamente con múltiples workers en paralelo.
 
 ## Uso
 
