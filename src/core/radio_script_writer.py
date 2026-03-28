@@ -3,9 +3,10 @@ import calendar
 import logging
 from typing import Dict, List, Any
 
-from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
+
+from src.core.provider_pool import build_provider_pool
 
 logger = logging.getLogger("news_briefing")
 
@@ -67,15 +68,7 @@ class RadioScriptWriter:
     """
 
     def __init__(self, model_name: str = "gemini-2.5-pro"):
-        api_key = os.getenv("GOOGLE_API_KEY")
-        if not api_key:
-            raise ValueError("GOOGLE_API_KEY not set")
-
-        self.llm = ChatGoogleGenerativeAI(
-            model=model_name,
-            google_api_key=api_key,
-            temperature=0.7,
-        )
+        self._pool = build_provider_pool(gemini_model=model_name, temperature=0.7)
 
     def write_script(
         self,
@@ -111,9 +104,12 @@ class RadioScriptWriter:
             ("user", _USER_TEMPLATE),
         ])
 
-        chain = prompt | self.llm | StrOutputParser()
+        invoke_input = {"news_content": news_content, "intro_line": intro_line}
 
         logger.info("Generating radio script with LLM...")
-        script = chain.invoke({"news_content": news_content, "intro_line": intro_line})
+        script = self._pool.invoke(
+            lambda p: (prompt | p.llm | StrOutputParser()).invoke(invoke_input),
+            error_prefix="Radio script: ",
+        )
         logger.info(f"Radio script generated ({len(script)} chars)")
         return script

@@ -1,11 +1,8 @@
 import os
 import logging
 import json
-import threading
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_openai import ChatOpenAI
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import PydanticOutputParser
 import time
@@ -18,117 +15,10 @@ from rich.table import Table
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, BarColumn, TextColumn, TimeElapsedColumn
 
+from src.core.provider_pool import ProviderEntry, ProviderPool, is_rate_limit_error, build_provider_pool
+
 # Setup logging
 logger = logging.getLogger("news_briefing")
-
-
-# ---------------------------------------------------------------------------
-# Provider pool — extensible circuit breaker with time-based recovery
-# ---------------------------------------------------------------------------
-
-class _ProviderEntry:
-    """One LLM provider tracked by the pool."""
-
-    def __init__(self, llm, name: str):
-        self.llm = llm
-        self.name = name
-        self._failed_at: Optional[float] = None
-
-    @property
-    def is_available(self) -> bool:
-        return self._failed_at is None
-
-    @property
-    def failed_at(self) -> Optional[float]:
-        return self._failed_at
-
-    def mark_failed(self):
-        self._failed_at = time.time()
-
-    def recover(self):
-        self._failed_at = None
-
-
-class _ProviderPool:
-    """Thread-safe provider pool with circuit breaker and RPM recovery.
-
-    Rotation policy:
-      1. Try the active provider.
-      2. On 429: mark it failed, advance to the next available provider.
-      3. If all providers are failed: wait until RECOVERY_WAIT seconds have
-         elapsed since the *earliest* failure (RPM window resets), then mark
-         all as recovered and allow one more full rotation.
-      4. If all providers fail again after recovery: raise — daily quota hit.
-
-    To add a new provider: append a _ProviderEntry to the list passed at init.
-    """
-
-    RECOVERY_WAIT = 60  # seconds — typical RPM window
-
-    def __init__(self, providers: List["_ProviderEntry"]):
-        self._providers = providers
-        self._lock = threading.Lock()
-        self._active_idx = 0
-
-    def get_active(self) -> Optional["_ProviderEntry"]:
-        """Return the current active provider, or None if all are failed."""
-        with self._lock:
-            for i in range(len(self._providers)):
-                idx = (self._active_idx + i) % len(self._providers)
-                if self._providers[idx].is_available:
-                    self._active_idx = idx
-                    return self._providers[idx]
-            return None
-
-    def on_rate_limit(self, failed: "_ProviderEntry") -> Optional["_ProviderEntry"]:
-        """Mark *failed* as rate-limited and return the next available provider.
-
-        If another thread already marked it failed, just return whatever is
-        currently active. Returns None when all providers are exhausted.
-        """
-        with self._lock:
-            if not failed.is_available:
-                # Another thread already handled this — return current active
-                for i in range(len(self._providers)):
-                    idx = (self._active_idx + i) % len(self._providers)
-                    if self._providers[idx].is_available:
-                        self._active_idx = idx
-                        return self._providers[idx]
-                return None
-
-            failed.mark_failed()
-            logger.warning(f"Circuit breaker: {failed.name} rate limited.")
-            for i in range(1, len(self._providers) + 1):
-                idx = (self._active_idx + i) % len(self._providers)
-                if self._providers[idx].is_available:
-                    self._active_idx = idx
-                    logger.warning(f"  → Switching to {self._providers[idx].name} for remaining batches.")
-                    return self._providers[idx]
-            return None
-
-    def wait_for_recovery(self):
-        """Block until ALL providers' RPM windows have reset, then mark all as recovered.
-
-        Waits from the LATEST failure so every provider gets the full RECOVERY_WAIT
-        before being retried. (Waiting from the earliest would leave the last-failed
-        provider with less than its full window.)
-        """
-        with self._lock:
-            if any(p.is_available for p in self._providers):
-                return
-            latest = max(p.failed_at for p in self._providers if p.failed_at is not None)
-
-        elapsed = time.time() - latest
-        wait = self.RECOVERY_WAIT - elapsed
-        if wait > 0:
-            logger.warning(f"All LLM providers rate limited. Waiting {wait:.0f}s for RPM window reset...")
-            time.sleep(wait)
-
-        with self._lock:
-            for p in self._providers:
-                p.recover()
-            self._active_idx = 0
-        logger.info("Recovery complete — retrying all providers.")
 
 # --- Data Models ---
 class ArticleRef(BaseModel):
@@ -184,32 +74,11 @@ def load_all_articles(base_path: str) -> List[Dict[str, Any]]:
 
 class LLMClusterMaker:
     def __init__(self, model_name: str = "gemini-flash-latest", embedding_model_name: str = "paraphrase-multilingual-MiniLM-L12-v2"):
-        api_key = os.getenv("GOOGLE_API_KEY")
-        if not api_key:
-            raise ValueError("GOOGLE_API_KEY not set")
-
-        self.llm = ChatGoogleGenerativeAI(
-            model=model_name,
-            google_api_key=api_key,
-            temperature=0.0
-        )
         self._embedding_model_name = embedding_model_name
         self.embeddings_model = None  # lazy-loaded when local_embeddings strategy is used
-
-        # Build the provider pool. Add more providers here to extend routing.
-        providers: List[_ProviderEntry] = [_ProviderEntry(self.llm, "Gemini")]
-        openai_key = os.getenv("OPENAI_API_KEY")
-        if openai_key:
-            providers.append(_ProviderEntry(
-                ChatOpenAI(model="gpt-4o-mini", api_key=openai_key, temperature=0.0),
-                "OpenAI",
-            ))
-        self._pool = _ProviderPool(providers)
-
-    @staticmethod
-    def _is_rate_limit_error(e: Exception) -> bool:
-        s = str(e).upper()
-        return "429" in s or "RESOURCE_EXHAUSTED" in s or "TOO MANY REQUESTS" in s or "RATE_LIMIT" in s
+        self._pool = build_provider_pool(gemini_model=model_name)
+        # Keep a direct reference to the primary LLM for the llm-strategy code path
+        self.llm = self._pool._providers[0].llm
 
     def _retry_with_backoff(self, func, **kwargs):
         max_retries = 5
@@ -267,7 +136,7 @@ class LLMClusterMaker:
             "format_instructions": parser.get_format_instructions(),
         }
 
-        def _invoke(provider: _ProviderEntry) -> Dict[int, str]:
+        def _invoke(provider: ProviderEntry) -> Dict[int, str]:
             result = (prompt | provider.llm | parser).invoke(invoke_input)
             return {
                 item.cluster_label: item.topic_summary
@@ -275,32 +144,7 @@ class LLMClusterMaker:
                 if item.cluster_label in batch
             }
 
-        # Each recovery cycle waits 60s and retries ALL providers. Allow up to
-        # len(pool) cycles so every provider gets at least one retry-after-60s.
-        # Only raise if all fail again after the maximum number of recovery attempts.
-        MAX_RECOVERIES = len(self._pool._providers)
-        recovery_count = 0
-        while True:
-            provider = self._pool.get_active()
-
-            if provider is None:
-                if recovery_count >= MAX_RECOVERIES:
-                    raise Exception(
-                        f"All LLM providers exhausted after {recovery_count} recovery attempt(s) — "
-                        "daily quota likely reached."
-                    )
-                self._pool.wait_for_recovery()
-                recovery_count += 1
-                continue
-
-            try:
-                return _invoke(provider)
-            except Exception as e:
-                if self._is_rate_limit_error(e):
-                    self._pool.on_rate_limit(provider)
-                    # Loop: get_active() will return next provider or None
-                else:
-                    raise Exception(f"{provider.name} batch failed (non-rate-limit): {e}")
+        return self._pool.invoke(_invoke, error_prefix="Batch cluster summaries: ")
 
     def cluster_articles(self, articles: List[Dict[str, Any]], strategy: str = "local_embeddings", console: Optional["RichConsole"] = None) -> List[NewsCluster]:
         """Routes cluster article execution based on the chosen strategy."""
@@ -582,26 +426,25 @@ class LLMClusterMaker:
             """)
         ])
 
-        chain = prompt | self.llm | parser
+        invoke_input = {
+            "max_stories": max_stories,
+            "categories_list": list(interests_map.keys()),
+            "interests_json": interests_json,
+            "clusters_text": clusters_text,
+            "format_instructions": parser.get_format_instructions(),
+        }
 
         try:
             logger.info(f"Selecting top {max_stories} stories from {len(clusters)} clusters...")
-            result = self._retry_with_backoff(
-                chain.invoke,
-                input={
-                    "max_stories": max_stories,
-                    "categories_list": list(interests_map.keys()),
-                    "interests_json": interests_json,
-                    "clusters_text": clusters_text,
-                    "format_instructions": parser.get_format_instructions()
-                }
+            result = self._pool.invoke(
+                lambda p: (prompt | p.llm | parser).invoke(invoke_input),
+                error_prefix="Story selection: ",
             )
-            
             return result.selected_stories
         except Exception as e:
             logger.error(f"Selection failed: {e}")
             sorted_clusters = sorted(clusters, key=lambda x: len(x.article_ids), reverse=True)
-            # Fallback: just return top N by size, assigned to 'general'
+            # Fallback: return top N by size assigned to 'general' (all providers exhausted)
             return [SelectedStory(cluster_id=c.id, category="general", reason="Fallback") for c in sorted_clusters[:max_stories]]
 
     def get_articles_for_cluster(self, cluster: NewsCluster, all_articles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
