@@ -56,8 +56,13 @@ class AudioMaker:
             "Pronunciá las eses con suavidad, sin silbido ni énfasis. "
             "Sonido limpio y seco, sin eco ni reverberación."
         ),
-        openai_model: str = "tts-1-hd",
+        openai_model: str = "gpt-4o-mini-tts",
         openai_voice: str = "nova",
+        openai_instructions: str = (
+            "Hablá en español rioplatense argentino, con el ritmo y la cadencia "
+            "de un conductor de radio informativa de Buenos Aires. "
+            "El tono es cálido, claro y profesional. Ritmo ágil y constante."
+        ),
         openai_max_chunk_chars: int = _OPENAI_MAX_CHARS,
     ):
         # --- Gemini setup ---
@@ -89,6 +94,7 @@ class AudioMaker:
                 self._openai_client = openai.OpenAI(api_key=openai_key)
                 self.openai_model = openai_model
                 self.openai_voice = openai_voice
+                self.openai_instructions = openai_instructions
                 self.openai_max_chunk_chars = openai_max_chunk_chars
                 logger.info("OpenAI TTS fallback enabled.")
             except ImportError:
@@ -258,22 +264,29 @@ class AudioMaker:
         """
         Calls the OpenAI TTS API. Returns complete WAV file bytes or None.
         Splits text at sentence boundaries if it exceeds the 4096-char limit.
+        gpt-4o-mini-tts supports an `instructions` parameter for style/accent control.
         """
         if len(text) > self.openai_max_chunk_chars:
             sub_chunks = self._split_for_openai(text)
         else:
             sub_chunks = [text]
 
+        # gpt-4o-mini-tts supports style instructions; older models ignore them
+        supports_instructions = "gpt-4o" in self.openai_model
+
         wav_parts: list[bytes] = []
         for sub in sub_chunks:
             for attempt in range(2):
                 try:
-                    response = self._openai_client.audio.speech.create(
+                    kwargs: dict = dict(
                         model=self.openai_model,
                         voice=self.openai_voice,
                         input=sub,
                         response_format="wav",
                     )
+                    if supports_instructions:
+                        kwargs["instructions"] = self.openai_instructions
+                    response = self._openai_client.audio.speech.create(**kwargs)
                     wav_parts.append(response.read())
                     break
                 except Exception as e:

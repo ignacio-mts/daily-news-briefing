@@ -74,8 +74,9 @@ def run_make_audio(target_dir: str = None) -> str | None:
                     "El tono es cálido, claro y profesional."
                 ),
             ),
-            openai_model=openai_cfg.get("model", "tts-1-hd"),
+            openai_model=openai_cfg.get("model", "gpt-4o-mini-tts"),
             openai_voice=openai_cfg.get("voice", "nova"),
+            openai_instructions=openai_cfg.get("instructions", ""),
             openai_max_chunk_chars=openai_cfg.get("max_chunk_chars", 4096),
         )
     except Exception as e:
