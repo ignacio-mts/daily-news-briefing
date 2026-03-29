@@ -350,21 +350,23 @@ class AudioMaker:
         return chunks or [_OPENAI_STYLE_PROMPT + text[:limit]]
 
     def _concat_wavs(self, wav_paths: list[str], output_path: str):
-        """Concatenates multiple WAV files using ffmpeg concat filter."""
-        inputs = []
-        for p in wav_paths:
-            inputs += ["-i", p]
+        """Concatenates multiple WAV files using soundfile + numpy.
 
-        n = len(wav_paths)
-        filter_inputs = "".join(f"[{i}]" for i in range(n))
-        filter_complex = f"{filter_inputs}concat=n={n}:v=0:a=1[out]"
+        More robust than Python's wave module — handles non-standard headers
+        that OpenAI TTS sometimes produces (e.g. placeholder nframes=0xFFFFFFFF).
+        """
+        import numpy as np
+        import soundfile as sf
 
-        cmd = (
-            ["ffmpeg", "-y"]
-            + inputs
-            + ["-filter_complex", filter_complex, "-map", "[out]", output_path]
-        )
-        subprocess.run(cmd, check=True, capture_output=True)
+        all_frames = []
+        sample_rate = None
+        for path in wav_paths:
+            data, sr = sf.read(path, dtype="int16", always_2d=False)
+            if sample_rate is None:
+                sample_rate = sr
+            all_frames.append(data)
+        combined = np.concatenate(all_frames)
+        sf.write(output_path, combined, sample_rate, subtype="PCM_16")
 
     def _write_chunk_wav(self, audio_data: bytes, output_path: str, is_raw_pcm: bool = True):
         """
