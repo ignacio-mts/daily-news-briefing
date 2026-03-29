@@ -77,8 +77,9 @@ def run_email_deliver(target_dir: str = None) -> str | None:
         pdf_path = os.path.join(target_dir, pdfs[0]) if pdfs else None
 
     if not os.path.exists(mp3_path):
-        mp3s = [f for f in os.listdir(target_dir) if f.endswith(".mp3")]
-        mp3_path = os.path.join(target_dir, mp3s[0]) if mp3s else None
+        audio_files = [f for f in os.listdir(target_dir) if f.endswith(".mp3") or f.endswith(".wav")]
+        audio_files.sort(key=lambda f: (0 if f.endswith(".mp3") else 1))  # prefer MP3
+        mp3_path = os.path.join(target_dir, audio_files[0]) if audio_files else None
 
     if not pdf_path or not mp3_path:
         console.print("[bold red]Could not find PDF or MP3 to attach.[/bold red]")

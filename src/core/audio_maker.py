@@ -158,6 +158,10 @@ class AudioMaker:
             os.remove(output_path)
             logger.info(f"Audio saved → {mp3_path}")
             return mp3_path
+        except subprocess.CalledProcessError as e:
+            stderr = e.stderr.decode(errors="replace").strip() if e.stderr else ""
+            logger.error(f"MP3 conversion failed (exit {e.returncode}), keeping WAV. ffmpeg stderr: {stderr[:300]}")
+            return output_path
         except Exception as e:
             logger.error(f"MP3 conversion failed (keeping WAV): {e}")
             return output_path
