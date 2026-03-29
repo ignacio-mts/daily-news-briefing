@@ -1,4 +1,4 @@
-.PHONY: harvest cluster select redact publish getnews help
+.PHONY: harvest cluster select redact publish getnews test-tts help
 
 help:
 	@echo "Available commands:"
@@ -26,3 +26,6 @@ publish:
 
 getnews:
 	uv run getnews.py $(if $(DIR),--dir $(DIR),) $(if $(SOURCE),--source "$(SOURCE)",)
+
+test-tts:
+	uv run python tests/test_tts_providers.py

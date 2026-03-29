@@ -60,7 +60,8 @@ def run_make_audio(target_dir: str = None) -> str | None:
     config = _load_config()
     tts_cfg = config.get("tts", {})
 
-    console.rule("[bold cyan]Step 6b: Synthesizing Audio (Gemini TTS)[/bold cyan]")
+    console.rule("[bold cyan]Step 6b: Synthesizing Audio (Gemini TTS + OpenAI fallback)[/bold cyan]")
+    openai_cfg = tts_cfg.get("openai_fallback", {})
     try:
         maker = AudioMaker(
             model=tts_cfg.get("model", "gemini-2.5-flash-preview-tts"),
@@ -73,6 +74,9 @@ def run_make_audio(target_dir: str = None) -> str | None:
                     "El tono es cálido, claro y profesional."
                 ),
             ),
+            openai_model=openai_cfg.get("model", "tts-1-hd"),
+            openai_voice=openai_cfg.get("voice", "nova"),
+            openai_max_chunk_chars=openai_cfg.get("max_chunk_chars", 4096),
         )
     except Exception as e:
         console.print(f"[bold red]Failed to initialize AudioMaker: {e}[/bold red]")

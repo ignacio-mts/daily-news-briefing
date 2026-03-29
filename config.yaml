@@ -7,6 +7,10 @@ tts:
   model: "gemini-2.5-pro-preview-tts"
   voice: "Aoede"  # Female voice — breezy, good for fast-paced news
   system_instruction: "Hablá en español rioplatense neutro, con el ritmo y la cadencia de un conductor de radio informativa de Buenos Aires. El tono es cálido, claro y profesional. Ritmo ágil y constante. Pronunciá las eses con suavidad, sin silbido ni énfasis. Sonido limpio y seco, sin eco ni reverberación."
+  openai_fallback:
+    model: "tts-1-hd"
+    voice: "nova"          # Warm, clear — best Spanish quality among OpenAI voices
+    max_chunk_chars: 4096
 
 categories:
   argentina:
