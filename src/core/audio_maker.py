@@ -19,11 +19,7 @@ _MAX_WORKERS = 2  # gemini-2.5-flash-tts quota is 10 RPM; keep well below to avo
 # OpenAI TTS hard limit per request
 _OPENAI_MAX_CHARS = 4096
 
-# Style instruction prepended to all OpenAI TTS chunks
-_OPENAI_STYLE_PROMPT = (
-    "[Leé este texto con acento rioplatense argentino, "
-    "tono cálido y profesional de conductor de radio informativa] "
-)
+# OpenAI TTS reads text verbatim — no style instructions
 
 
 def _is_quota_exhausted(err: str) -> bool:
@@ -262,15 +258,11 @@ class AudioMaker:
         """
         Calls the OpenAI TTS API. Returns complete WAV file bytes or None.
         Splits text at sentence boundaries if it exceeds the 4096-char limit.
-        Prepends a Rioplatense style hint to guide the voice accent.
         """
-        styled_text = _OPENAI_STYLE_PROMPT + text
-
-        # Split if still over limit after prepending style prompt
-        if len(styled_text) > self.openai_max_chunk_chars:
+        if len(text) > self.openai_max_chunk_chars:
             sub_chunks = self._split_for_openai(text)
         else:
-            sub_chunks = [styled_text]
+            sub_chunks = [text]
 
         wav_parts: list[bytes] = []
         for sub in sub_chunks:
@@ -321,10 +313,10 @@ class AudioMaker:
 
     def _split_for_openai(self, text: str) -> list[str]:
         """
-        Splits text into sub-chunks under openai_max_chunk_chars,
-        each prefixed with the style prompt. Splits at sentence boundaries.
+        Splits text into sub-chunks under openai_max_chunk_chars.
+        Splits at sentence boundaries.
         """
-        limit = self.openai_max_chunk_chars - len(_OPENAI_STYLE_PROMPT)
+        limit = self.openai_max_chunk_chars
         sentences = re.split(r'(?<=[.!?])\s+', text)
         chunks: list[str] = []
         current = ""
@@ -334,7 +326,7 @@ class AudioMaker:
                 current = candidate
             else:
                 if current:
-                    chunks.append(_OPENAI_STYLE_PROMPT + current)
+                    chunks.append(current)
                 # If a single sentence is over limit, hard-split at word boundary
                 if len(sentence) > limit:
                     words = sentence.split()
@@ -345,13 +337,13 @@ class AudioMaker:
                             current = trial
                         else:
                             if current:
-                                chunks.append(_OPENAI_STYLE_PROMPT + current)
+                                chunks.append(current)
                             current = word
                 else:
                     current = sentence
         if current:
-            chunks.append(_OPENAI_STYLE_PROMPT + current)
-        return chunks or [_OPENAI_STYLE_PROMPT + text[:limit]]
+            chunks.append(current)
+        return chunks or [text[:limit]]
 
     def _concat_wavs(self, wav_paths: list[str], output_path: str):
         """Concatenates multiple WAV files using soundfile + numpy.
