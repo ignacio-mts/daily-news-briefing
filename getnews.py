@@ -87,17 +87,11 @@ def main():
         fail("Audio generation")
         return
 
-    # Phase 7 (parallel): Email delivery + GitHub Pages publish
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        future_email = executor.submit(run_email_deliver, target_dir)
-        future_web   = executor.submit(run_publish_web, target_dir)
-        email_output = future_email.result()
-        web_output   = future_web.result()
+    # Phase 7: Email delivery (GitHub Pages publish temporarily disabled)
+    email_output = run_email_deliver(target_dir)
 
     if not email_output:
         console.print("[bold yellow]Warning: Email delivery failed — briefing files are in the workspace.[/bold yellow]")
-    if not web_output:
-        console.print("[bold yellow]Warning: GitHub Pages publish failed.[/bold yellow]")
 
     console.print("[bold green]Pipeline completed successfully![/bold green]")
 
