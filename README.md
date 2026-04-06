@@ -26,7 +26,9 @@ flowchart TD
     WEB["publish_web<br/>GitHub Pages"]:::delivery
     TWITTER["twitter<br/>próximamente..."]:::future
 
-    HARVEST --> CLUSTER --> SELECT --> REDACT
+    DEDUP["2.5 · dedup<br/>Filtra noticias repetidas<br/>embedding similarity vs historial"]
+
+    HARVEST --> CLUSTER --> DEDUP --> SELECT --> REDACT
     REDACT --> PUBLISH & WRITE_SCRIPT
     WRITE_SCRIPT --> MAKE_AUDIO
     PUBLISH --> PAYLOAD
@@ -41,7 +43,7 @@ flowchart TD
     classDef future fill:#f4f4f5,stroke:#a1a1aa,stroke-dasharray:5 5
 
     class PUBLISH,WRITE_SCRIPT parallel
-    class HARVEST,CLUSTER,SELECT,REDACT,MAKE_AUDIO sequential
+    class HARVEST,CLUSTER,DEDUP,SELECT,REDACT,MAKE_AUDIO sequential
 ```
 
 Los nodos azules (5a y 5b) corren en paralelo. Los nodos verdes (delivery) también corren en paralelo a partir del payload.
@@ -117,6 +119,7 @@ Cada stage es un módulo ejecutable independiente que por defecto toma el últim
 ```bash
 uv run -m src.stages.harvest
 uv run -m src.stages.cluster
+uv run -m src.stages.dedup           # filtra duplicados vs historial
 uv run -m src.stages.select_stories
 uv run -m src.stages.redact
 uv run -m src.stages.publish         # genera PDF
@@ -125,6 +128,12 @@ uv run -m src.stages.make_audio      # genera MP3 (requiere radio_script.txt)
 uv run -m src.stages.email_deliver
 uv run -m src.stages.publish_web
 ```
+
+## Deduplicación cross-day
+
+El stage `dedup` compara los clusters de hoy contra un historial de briefings anteriores usando cosine similarity de embeddings (`paraphrase-multilingual-MiniLM-L12-v2`). Los clusters con similarity >= 0.85 contra cualquier story publicada en los últimos 14 días se eliminan antes de la selección.
+
+El historial se persiste en `workspace/briefing_history.jsonl` y se cachea entre corridas de GitHub Actions via `actions/cache`. Si el cache se pierde (primer run, evicción), el pipeline corre sin dedup y regenera el historial.
 
 ## Configuración
 
