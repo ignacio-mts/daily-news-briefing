@@ -5,6 +5,7 @@ from rich.panel import Panel
 
 from src.stages.harvest import run_harvester
 from src.stages.cluster import run_cluster
+from src.stages.dedup import run_dedup, save_briefing_to_history
 from src.stages.select_stories import run_select
 from src.stages.redact import run_redact
 from src.stages.publish import run_publish
@@ -51,6 +52,13 @@ def main():
         fail("Cluster")
         return
 
+    # Phase 2.5: Dedup (compare against previous briefings)
+    try:
+        dedup_output = run_dedup(target_dir)
+    except Exception as e:
+        # Dedup is non-fatal — if it fails, we continue without filtering
+        console.print(f"[bold yellow]Warning: Dedup failed ({e}) — continuing without dedup.[/bold yellow]")
+
     # Phase 3: Select
     select_output = run_select(target_dir)
     if not select_output:
@@ -92,6 +100,12 @@ def main():
 
     if not email_output:
         console.print("[bold yellow]Warning: Email delivery failed — briefing files are in the workspace.[/bold yellow]")
+
+    # Save today's stories to history for future dedup
+    try:
+        save_briefing_to_history(target_dir)
+    except Exception as e:
+        console.print(f"[bold yellow]Warning: Failed to save briefing history ({e}).[/bold yellow]")
 
     console.print("[bold green]Pipeline completed successfully![/bold green]")
 
