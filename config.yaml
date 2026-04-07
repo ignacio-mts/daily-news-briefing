@@ -1,7 +1,7 @@
 project:
   language: "Español Rioplatense"
   global_max_stories: 25 # Total stories in the briefing
-  category_order: ["argentina", "world_news", "technology", "science", "business"]
+  category_order: ["argentina", "world_news", "investigacion", "technology", "science", "business"]
 
 tts:
   model: "gemini-2.5-pro-preview-tts"
@@ -26,6 +26,7 @@ categories:
       - {name: "Chequeado", rss: "https://chequeado.com/feed/"}
       - {name: "Cenital", rss: "https://cenital.com/feed/"}
       - {name: "iProfesional", rss: "https://www.iprofesional.com/rss/home"}
+      - {name: "FitraLeaks", rss: "https://filtraleaks.com/feed/"}
       - {name: "Infobae", web: "https://www.infobae.com/"}
       - {name: "Página/12", web: "https://www.pagina12.com.ar/"}
       - {name: "Clarín", web: "https://www.clarin.com/"}
@@ -44,6 +45,16 @@ categories:
       - {name: "AP News", web: "https://apnews.com/world-news"}
       - {name: "The Intercept", rss: "https://theintercept.com/feed/?lang=en"}
       - {name: "Visual Capitalist", rss: "https://www.visualcapitalist.com/feed/"}
+
+  investigacion:
+    display_name: "Investigación"
+
+    interests: "Periodismo de investigación, filtraciones, corrupción, crimen organizado, abuso de poder, documentos clasificados, inteligencia abierta (OSINT)."
+    feeds:
+      - {name: "ICIJ", rss: "https://www.icij.org/feed/"}
+      - {name: "OCCRP", rss: "https://www.occrp.org/en/feed/"}
+      - {name: "Bellingcat", rss: "https://www.bellingcat.com/feed/"}
+      - {name: "ProPublica", rss: "https://feeds.propublica.org/propublica/main"}
 
   technology:
     display_name: "Tecnología"

@@ -14,3 +14,6 @@ wheels/
 
 # Workspace
 workspace
+
+# Local outputs
+nanobanana-output/
