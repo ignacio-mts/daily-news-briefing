@@ -267,47 +267,54 @@ class LLMClusterMaker:
             logger.info(f"Clustering {len(cat_articles)} articles in category '{category}'...")
             if console:
                 console.rule(f"[bold cyan]Category: {category}[/bold cyan] — {len(cat_articles)} articles")
-            
-            # 1. Embeddings Generation
-            texts_to_embed = []
-            for a in cat_articles:
-                # Combine title and a bit of the summary for the embedding text
-                text = f"{a.get('title', '')}. {a.get('summary', '')[:200]}"
-                texts_to_embed.append(text)
-                
-            if console:
-                with console.status(f"[bold green]  📈 Generating local embeddings for {len(cat_articles)} articles...[/bold green]"):
-                    embeddings = self.embeddings_model.encode(texts_to_embed)
+
+            # AgglomerativeClustering requires >= 2 samples; handle single-article categories directly
+            if len(cat_articles) == 1:
+                logger.info(f"Category '{category}' has only 1 article, skipping AgglomerativeClustering.")
+                if console:
+                    console.print(f"  ⚠️ Only 1 article in '{category}', creating single cluster.")
+                clusters_dict = {0: cat_articles}
             else:
-                embeddings = self.embeddings_model.encode(texts_to_embed)
-                
-            # 2. Mathematical Clustering
-            if console:
-                with console.status(f"[bold green]  🧮 Running Agglomerative Clustering...[/bold green]"):
-                    # Use cosine distance. Distance threshold of 0.3 means similarity > 0.7 are grouped. 
-                    # Tweak `distance_threshold` to make clusters tighter (lower number) or looser (higher number)
+                # 1. Embeddings Generation
+                texts_to_embed = []
+                for a in cat_articles:
+                    # Combine title and a bit of the summary for the embedding text
+                    text = f"{a.get('title', '')}. {a.get('summary', '')[:200]}"
+                    texts_to_embed.append(text)
+
+                if console:
+                    with console.status(f"[bold green]  📈 Generating local embeddings for {len(cat_articles)} articles...[/bold green]"):
+                        embeddings = self.embeddings_model.encode(texts_to_embed)
+                else:
+                    embeddings = self.embeddings_model.encode(texts_to_embed)
+
+                # 2. Mathematical Clustering
+                if console:
+                    with console.status(f"[bold green]  🧮 Running Agglomerative Clustering...[/bold green]"):
+                        # Use cosine distance. Distance threshold of 0.3 means similarity > 0.7 are grouped.
+                        # Tweak `distance_threshold` to make clusters tighter (lower number) or looser (higher number)
+                        clustering = AgglomerativeClustering(
+                            n_clusters=None,
+                            metric="cosine",
+                            linkage="average",
+                            distance_threshold=0.30
+                        )
+                        labels = clustering.fit_predict(np.array(embeddings))
+                else:
                     clustering = AgglomerativeClustering(
                         n_clusters=None,
                         metric="cosine",
                         linkage="average",
-                        distance_threshold=0.30 
+                        distance_threshold=0.30
                     )
                     labels = clustering.fit_predict(np.array(embeddings))
-            else:
-                clustering = AgglomerativeClustering(
-                    n_clusters=None,
-                    metric="cosine",
-                    linkage="average",
-                    distance_threshold=0.30 
-                )
-                labels = clustering.fit_predict(np.array(embeddings))
-                
-            # Group articles by their predicted cluster label
-            clusters_dict = {}
-            for idx, label in enumerate(labels):
-                if label not in clusters_dict:
-                    clusters_dict[label] = []
-                clusters_dict[label].append(cat_articles[idx])
+
+                # Group articles by their predicted cluster label
+                clusters_dict = {}
+                for idx, label in enumerate(labels):
+                    if label not in clusters_dict:
+                        clusters_dict[label] = []
+                    clusters_dict[label].append(cat_articles[idx])
                 
             if console:
                  console.print(f"  ✅ Mathematical clustering found [green]{len(clusters_dict)}[/green] distinct groups.")
