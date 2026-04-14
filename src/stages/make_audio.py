@@ -1,6 +1,7 @@
 import argparse
 import os
 import logging
+import signal
 from dotenv import load_dotenv
 
 import yaml
@@ -11,6 +12,16 @@ from src.core.audio_maker import AudioMaker
 
 logger = logging.getLogger("news_briefing")
 console = Console()
+
+_STAGE_TIMEOUT_SECONDS = 15 * 60  # 15 minutes
+
+
+class _StageTimeout(Exception):
+    pass
+
+
+def _timeout_handler(signum, frame):
+    raise _StageTimeout("Audio synthesis exceeded 15-minute timeout")
 
 
 def _load_config() -> dict:
@@ -88,7 +99,17 @@ def run_make_audio(target_dir: str = None) -> str | None:
     output_path = os.path.join(target_dir, output_filename)
 
     console.print("[dim]Synthesizing audio — this may take a minute...[/dim]")
-    result_path = maker.generate_audio(radio_script, output_path)
+
+    old_handler = signal.signal(signal.SIGALRM, _timeout_handler)
+    signal.alarm(_STAGE_TIMEOUT_SECONDS)
+    try:
+        result_path = maker.generate_audio(radio_script, output_path)
+    except _StageTimeout:
+        console.print("[bold red]Audio synthesis timed out after 15 minutes.[/bold red]")
+        return None
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old_handler)
 
     if result_path:
         console.print(Panel(
