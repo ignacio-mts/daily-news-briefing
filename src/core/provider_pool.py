@@ -20,7 +20,14 @@ T = TypeVar("T")
 
 def is_rate_limit_error(e: Exception) -> bool:
     s = str(e).upper()
-    return "429" in s or "RESOURCE_EXHAUSTED" in s or "TOO MANY REQUESTS" in s or "RATE_LIMIT" in s
+    return (
+        "429" in s
+        or "RESOURCE_EXHAUSTED" in s
+        or "TOO MANY REQUESTS" in s
+        or "RATE_LIMIT" in s
+        or "503" in s
+        or "UNAVAILABLE" in s
+    )
 
 
 class ProviderEntry:
