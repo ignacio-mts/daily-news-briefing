@@ -17,7 +17,7 @@ import numpy as np
 logger = logging.getLogger("news_briefing")
 
 HISTORY_PATH = "workspace/briefing_history.jsonl"
-DEFAULT_SIMILARITY_THRESHOLD = 0.85
+DEFAULT_SIMILARITY_THRESHOLD = 0.75
 DEFAULT_HISTORY_DAYS = 14
 
 
