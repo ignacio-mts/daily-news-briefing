@@ -68,7 +68,7 @@ class RadioScriptWriter:
     conversational radio script in Español Rioplatense.
     """
 
-    def __init__(self, model_name: str = "gemini-2.5-pro"):
+    def __init__(self, model_name: str = "gemini-flash-latest"):
         self._pool = build_provider_pool(gemini_model=model_name, temperature=0.7)
 
     def write_script(
