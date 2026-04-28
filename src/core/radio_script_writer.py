@@ -16,6 +16,7 @@ Reglas estrictas:
 - Empezá SIEMPRE con esta línea exacta, sin modificarla: {intro_line}
 - Al entrar en cada sección, anunciá el nombre de la categoría con una línea corta ("Argentina.", "Mundo.", "Tecnología.", "Ciencia.", "Negocios.") y nada más.
 - Antes de cada noticia, poné una línea titular oral corta que anticipe el tema — máximo ocho palabras, como si fuera el zócalo de un noticiero. Ejemplos: "Inflación de febrero." / "Milei en Madrid." / "Nvidia apuesta a la IA abierta." Esa línea va sola, seguida de una pausa implícita (punto y aparte), y después el desarrollo.
+- Justo después del titular oral y antes del desarrollo, atribuí la fuente con una frase corta que mencione los medios que reportaron la noticia. Usá fórmulas variadas para no repetir siempre la misma: "Según Infobae y Página 12,", "Reportan Clarín y La Nación,", "Lo informan TN, Ámbito y Perfil,", "De acuerdo a Reuters,". Si hay un solo medio, citalo igual ("Según Infobae,"). Si hay más de tres medios, mencioná los dos o tres más relevantes y cerrá con "entre otros". Esta atribución va integrada con la oración del desarrollo, no en una línea aparte.
 - Sin filler ("acá te contamos", "seguí con nosotros", "como siempre"): cada oración tiene que aportar información.
 - Cada noticia: una o dos oraciones que capturen el hecho central y su consecuencia más importante. Sin contexto innecesario.
 - Cerrá SIEMPRE con esta oración exacta, sin modificarla: "Este fue el Estado de las cosas, hasta la próxima edición."
@@ -92,6 +93,9 @@ class RadioScriptWriter:
             news_parts.append(f"=== {section_name.upper()} ===\n")
             for i, item in enumerate(items, 1):
                 news_parts.append(f"{i}. {item.get('title', '').strip()}")
+                sources = item.get("sources") or []
+                if sources:
+                    news_parts.append(f"Fuentes: {', '.join(sources)}")
                 summary = item.get("summary", "").strip()
                 if summary:
                     news_parts.append(summary)
