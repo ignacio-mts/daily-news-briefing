@@ -157,10 +157,19 @@ class ProviderPool:
                     raise
 
 
-def build_provider_pool(gemini_model: str, openai_model: str = "gpt-4o-mini", temperature: float = 0.0) -> ProviderPool:
-    """Build a ProviderPool with Gemini as primary and OpenAI as fallback.
+def build_provider_pool(
+    gemini_model: str,
+    openai_model: str = "gpt-4o-mini",
+    openrouter_model: str = "openai/gpt-4o-mini",
+    temperature: float = 0.0,
+) -> ProviderPool:
+    """Build a ProviderPool with Gemini as primary and LLM fallbacks.
 
-    OpenAI is only added when OPENAI_API_KEY is set.
+    Fallback priority (when keys are set):
+      1. Gemini (primary, requires GOOGLE_API_KEY)
+      2. OpenRouter (requires OPENROUTER_API_KEY) — OpenAI-compatible router
+      3. OpenAI direct (requires OPENAI_API_KEY)
+
     Add more providers here to extend routing for all stages.
     """
     from langchain_google_genai import ChatGoogleGenerativeAI
@@ -176,6 +185,19 @@ def build_provider_pool(gemini_model: str, openai_model: str = "gpt-4o-mini", te
             "Gemini",
         )
     ]
+    openrouter_key = os.getenv("OPENROUTER_API_KEY")
+    if openrouter_key:
+        providers.append(
+            ProviderEntry(
+                ChatOpenAI(
+                    model=openrouter_model,
+                    api_key=openrouter_key,
+                    base_url="https://openrouter.ai/api/v1",
+                    temperature=temperature,
+                ),
+                "OpenRouter",
+            )
+        )
     openai_key = os.getenv("OPENAI_API_KEY")
     if openai_key:
         providers.append(
