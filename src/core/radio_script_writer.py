@@ -36,14 +36,44 @@ _MONTHS_ES = [
     "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"
 ]
 
+# Spanish number words 0–59, used to spell out hours/minutes so the LLM/TTS
+# never has to interpret raw digits like "10:06" (which can be misread as
+# "dieciséis" / 16).
+_NUMBERS_ES = {
+    0: "cero", 1: "una", 2: "dos", 3: "tres", 4: "cuatro", 5: "cinco",
+    6: "seis", 7: "siete", 8: "ocho", 9: "nueve", 10: "diez", 11: "once",
+    12: "doce", 13: "trece", 14: "catorce", 15: "quince", 16: "dieciséis",
+    17: "diecisiete", 18: "dieciocho", 19: "diecinueve", 20: "veinte",
+    21: "veintiuno", 22: "veintidós", 23: "veintitrés", 24: "veinticuatro",
+    25: "veinticinco", 26: "veintiséis", 27: "veintisiete", 28: "veintiocho",
+    29: "veintinueve", 30: "treinta",
+}
+
+
+def _spell_minutes(minute: int) -> str:
+    if minute in _NUMBERS_ES:
+        return _NUMBERS_ES[minute]
+    if 31 <= minute <= 59:
+        tens = (minute // 10) * 10
+        units = minute % 10
+        tens_word = {30: "treinta", 40: "cuarenta", 50: "cincuenta"}[tens]
+        if units == 0:
+            return tens_word
+        return f"{tens_word} y {_NUMBERS_ES[units]}"
+    return str(minute)
+
 
 def _build_intro_line(folder_name: str) -> str:
-    """Parses a folder name like '20260313-103500' into a spoken intro line."""
+    """Parses a folder name like '20260313-103500' into a spoken intro line.
+
+    The time is spelled out in Spanish words to avoid TTS/LLM misreadings
+    of digit pairs (e.g. "10:06" being misread as 16).
+    """
     year   = int(folder_name[0:4])
     month  = int(folder_name[4:6])
     day    = int(folder_name[6:8])
     hour   = int(folder_name[9:11])
-    minute = folder_name[11:13]
+    minute = int(folder_name[11:13])
 
     if 6 <= hour < 12:
         saludo = "Buenos días"
@@ -54,11 +84,22 @@ def _build_intro_line(folder_name: str) -> str:
 
     day_name   = _DAYS_ES[calendar.weekday(year, month, day)]
     month_name = _MONTHS_ES[month]
-    time_str   = f"{hour:02d}:{minute}"
+
+    # 12-hour conversion for natural Spanish ("la una", "las dos", ..., "las doce")
+    display_hour = hour % 12
+    if display_hour == 0:
+        display_hour = 12
+    hour_word = _NUMBERS_ES[display_hour]
+    article = "la" if display_hour == 1 else "las"
+
+    if minute == 0:
+        time_phrase = f"{article} {hour_word} en punto"
+    else:
+        time_phrase = f"{article} {hour_word} y {_spell_minutes(minute)}"
 
     return (
         f"{saludo}. Hoy es {day_name} {day} de {month_name} de {year}, "
-        f"son las {time_str} y estas son las últimas noticias."
+        f"son {time_phrase} y estas son las últimas noticias."
     )
 
 
