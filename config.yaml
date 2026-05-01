@@ -1,6 +1,6 @@
 project:
   language: "Español Rioplatense"
-  global_max_stories: 25 # Total stories in the briefing
+  global_max_stories: 30 # Total stories in the briefing
   category_order: ["argentina", "world_news", "investigacion", "technology", "science", "business"]
 
 tts:
@@ -59,7 +59,7 @@ categories:
   technology:
     display_name: "Tecnología"
 
-    interests: "Inteligencia artificial, hardware, programación, startups tecnológicas, criptomonedas, computación cuántica, exploración espacial, biotecnología, robótica, realidad aumentada, impresión 3D, nanotecnología."
+    interests: "Inteligencia artificial, hardware, programación, startups tecnológicas, criptomonedas, computación cuántica, exploración espacial, biotecnología, robótica, realidad aumentada, impresión 3D, nanotecnología. También papers científicos importantes en IA, machine learning, computer science: nuevos modelos, arquitecturas, técnicas o resultados de investigación destacados."
     feeds:
       - {name: "Slashdot", rss: "http://rss.slashdot.org/Slashdot/slashdotMain", web: "https://slashdot.org"}
       - {name: "HackerNews", rss: "https://news.ycombinator.com/rss"}
@@ -70,11 +70,12 @@ categories:
       - {name: "Rest of World", web: "https://restofworld.org/"}
       - {name: "IEEE Spectrum", rss: "https://spectrum.ieee.org/rss/fulltext"}
       - {name: "Wired", rss: "https://www.wired.com/feed/rss"}
+      - {name: "HuggingFace Papers", web: "https://huggingface.co/papers"}
 
   science:
     display_name: "Ciencia"
 
-    interests: "Espacio, NASA, SpaceX, descubrimientos físicos, medicina avanzada, biotecnología."
+    interests: "Espacio, NASA, SpaceX, descubrimientos físicos, biotecnología. Papers y publicaciones científicas relevantes en matemática, física, química, biología, neurociencia. Medicina: priorizá papers o avances clínicos publicados en revistas top (The Lancet, NEJM, Nature Medicine, JAMA), nuevos tratamientos, descubrimientos médicos importantes — ignorá editoriales, comentarios, correcciones, o estudios muy técnicos sin impacto general."
     feeds:
       - {name: "ScienceNews", rss: "https://www.sciencenews.org/feed"}
       - {name: "Phys.org", rss: "https://phys.org/rss-feed/", web: "https://phys.org/"}
@@ -82,6 +83,11 @@ categories:
       - {name: "Quanta Magazine", rss: "https://www.quantamagazine.org/feed/"}
       - {name: "Scientific American", web: "https://www.scientificamerican.com/"}
       - {name: "EurekAlert!", web: "https://www.eurekalert.org/"}
+      - {name: "Nature", rss: "https://www.nature.com/nature.rss"}
+      - {name: "New Scientist", rss: "https://www.newscientist.com/feed/home/"}
+      - {name: "The Lancet", rss: "https://pubmed.ncbi.nlm.nih.gov/rss/journals/2985213R/"}
+      - {name: "NEJM", rss: "https://pubmed.ncbi.nlm.nih.gov/rss/journals/0255562/"}
+      - {name: "Nature Medicine", rss: "https://www.nature.com/nm.rss"}
 
   business:
     display_name: "Negocios"
