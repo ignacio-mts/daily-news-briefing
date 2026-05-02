@@ -4,14 +4,9 @@ project:
   category_order: ["argentina", "world_news", "investigacion", "technology", "science", "business", "actividades"]
 
 tts:
-  model: "gemini-2.5-pro-preview-tts"
+  model: "gemini-2.5-flash-preview-tts"
   voice: "Aoede"  # Female voice — breezy, good for fast-paced news
   system_instruction: "Hablá en español rioplatense neutro, con el ritmo y la cadencia de un conductor de radio informativa de Buenos Aires. El tono es cálido, claro y profesional. Ritmo ágil y constante. Pronunciá las eses con suavidad, sin silbido ni énfasis. Sonido limpio y seco, sin eco ni reverberación."
-  openai_fallback:
-    model: "gpt-4o-mini-tts"  # Supports `instructions` for accent/style control
-    voice: "nova"
-    instructions: "Hablá en español rioplatense argentino, con el ritmo y la cadencia de un conductor de radio informativa de Buenos Aires. El tono es cálido, claro y profesional. Ritmo ágil y constante."
-    max_chunk_chars: 4096
 
 categories:
   argentina:

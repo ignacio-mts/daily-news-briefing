@@ -245,84 +245,21 @@ class GeminiTTSProvider(TTSProvider):
 
 
 # ---------------------------------------------------------------------------
-# OpenAI TTS provider
-# ---------------------------------------------------------------------------
-
-class OpenAITTSProvider(TTSProvider):
-    """
-    OpenAI TTS via openai SDK.
-
-    - gpt-4o-mini-tts supports the `instructions` parameter for style/accent.
-    - max_chunk_chars = 4096 (OpenAI hard limit per request).
-    - Splits at news-story boundaries first, then sentences, then words.
-    - All sub-chunks are synthesized and concatenated within synthesize().
-    """
-
-    name = "OpenAI"
-    max_chunk_chars = 4096
-
-    def __init__(self, model: str, voice: str, instructions: str, api_key: str):
-        import openai
-        self._client = openai.OpenAI(api_key=api_key)
-        self._model = model
-        self._voice = voice
-        self._instructions = instructions
-        self._supports_instructions = "gpt-4o" in model
-
-    def synthesize(self, text: str) -> bytes:
-        sub_chunks = self._split_text(text)
-        wav_parts: list[bytes] = []
-
-        for sub in sub_chunks:
-            wav_parts.append(self._call_api(sub))
-
-        if len(wav_parts) == 1:
-            return wav_parts[0]
-        return self._concat_wavs(wav_parts)
-
-    def _call_api(self, text: str) -> bytes:
-        kwargs: dict = dict(
-            model=self._model,
-            voice=self._voice,
-            input=text,
-            response_format="wav",
-        )
-        if self._supports_instructions and self._instructions:
-            kwargs["instructions"] = self._instructions
-
-        for attempt in range(2):
-            try:
-                response = self._client.audio.speech.create(**kwargs)
-                return response.read()
-            except Exception as e:
-                err = str(e)
-                if attempt == 0 and _is_rate_limit(err):
-                    logger.warning(f"OpenAI TTS rate limit, retrying in 5s: {err[:80]}")
-                    time.sleep(5)
-                    continue
-                raise RuntimeError(f"OpenAI TTS failed: {err[:120]}")
-
-        raise RuntimeError("OpenAI TTS: exhausted retries")
-
-
-# ---------------------------------------------------------------------------
 # AudioMaker — orchestrates chunking, parallel synthesis, concat, MP3
 # ---------------------------------------------------------------------------
 
 class AudioMaker:
     """
-    Orchestrates TTS generation across one or more providers.
+    Orchestrates TTS generation using Gemini TTS as the only provider.
 
-    Primary provider: Gemini TTS.
-    Fallback provider: OpenAI TTS (when OPENAI_API_KEY is set).
-
-    On QuotaExhaustedError from any provider, that provider is removed from
-    the active list and remaining chunks route to the next available provider.
+    On QuotaExhaustedError or unrecoverable failure, the briefing run
+    aborts the audio stage but the rest of the pipeline (PDF + email)
+    still completes.
     """
 
     def __init__(
         self,
-        model: str = "gemini-2.5-pro-preview-tts",
+        model: str = "gemini-2.5-flash-preview-tts",
         voice: str = "Aoede",
         system_instruction: str = (
             "Hablá en español rioplatense neutro, con el ritmo y la cadencia "
@@ -331,14 +268,6 @@ class AudioMaker:
             "Pronunciá las eses con suavidad, sin silbido ni énfasis. "
             "Sonido limpio y seco, sin eco ni reverberación."
         ),
-        openai_model: str = "gpt-4o-mini-tts",
-        openai_voice: str = "nova",
-        openai_instructions: str = (
-            "Hablá en español rioplatense argentino, con el ritmo y la cadencia "
-            "de un conductor de radio informativa de Buenos Aires. "
-            "El tono es cálido, claro y profesional. Ritmo ágil y constante."
-        ),
-        openai_max_chunk_chars: int = 4096,
     ):
         google_key = os.getenv("GOOGLE_API_KEY")
         if not google_key:
@@ -357,23 +286,6 @@ class AudioMaker:
 
         self._providers: list[TTSProvider] = [gemini]
         self._providers_lock = threading.Lock()
-
-        openai_key = os.getenv("OPENAI_API_KEY")
-        if openai_key:
-            try:
-                oai = OpenAITTSProvider(
-                    model=openai_model,
-                    voice=openai_voice,
-                    instructions=openai_instructions,
-                    api_key=openai_key,
-                )
-                oai.max_chunk_chars = openai_max_chunk_chars
-                self._providers.append(oai)
-                logger.info("OpenAI TTS fallback enabled.")
-            except ImportError:
-                logger.warning("openai package not available — TTS fallback disabled.")
-        else:
-            logger.debug("OPENAI_API_KEY not set — TTS fallback disabled.")
 
     def generate_audio(self, text: str, output_path: str) -> str | None:
         """
