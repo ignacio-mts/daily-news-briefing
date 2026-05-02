@@ -17,3 +17,8 @@ workspace
 
 # Local outputs
 nanobanana-output/
+# macOS
+.DS_Store
+
+# Local worktrees
+.claude/worktrees/
