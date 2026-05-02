@@ -110,12 +110,9 @@ class RadioScriptWriter:
     """
 
     def __init__(self, model_name: str = "gemini-flash-latest"):
-        # Radio script: Qwen3 235B Instruct 2507 via OpenRouter — strong
-        # instruction-following for the strict prompt rules, frontier-class
-        # multilingual quality at very low cost. Falls back to Gemini.
+        # Routes through OpenRouter chain: Qwen3 → DeepSeek → Gemini Flash.
         self._pool = build_provider_pool(
             gemini_model=model_name,
-            openrouter_model="qwen/qwen3-235b-a22b-2507",
             temperature=0.7,
             openrouter_first=True,
         )
