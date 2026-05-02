@@ -1,7 +1,7 @@
 project:
   language: "Español Rioplatense"
   global_max_stories: 30 # Total stories in the briefing
-  category_order: ["argentina", "world_news", "investigacion", "technology", "science", "business"]
+  category_order: ["argentina", "world_news", "investigacion", "technology", "science", "business", "actividades"]
 
 tts:
   model: "gemini-2.5-pro-preview-tts"
@@ -88,6 +88,15 @@ categories:
       - {name: "The Lancet", rss: "https://pubmed.ncbi.nlm.nih.gov/rss/journals/2985213R/"}
       - {name: "NEJM", rss: "https://pubmed.ncbi.nlm.nih.gov/rss/journals/0255562/"}
       - {name: "Nature Medicine", rss: "https://www.nature.com/nm.rss"}
+
+  actividades:
+    display_name: "Actividades"
+
+    interests: "Recomendaciones de actividades, eventos culturales, recitales, exposiciones, obras de teatro, festivales, ferias, lugares para visitar, restaurantes destacados, planes de fin de semana en Buenos Aires y alrededores. Priorizá agenda de los próximos 7-14 días, novedades culturales, lugares con relevancia editorial. Ignorá publicidad encubierta, listados genéricos sin curaduría, contenido evergreen sin fecha."
+    feeds:
+      - {name: "MalevaMag", rss: "https://malevamag.com/feed/"}
+      - {name: "Time Out Buenos Aires", rss: "https://www.timeout.com/es/buenos-aires/feed.rss"}
+      - {name: "Indie Hoy", rss: "https://indiehoy.com/feed/"}
 
   business:
     display_name: "Negocios"
