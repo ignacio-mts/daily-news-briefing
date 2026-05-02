@@ -18,11 +18,9 @@ Reglas estrictas:
 - Antes de cada noticia, poné una línea titular oral corta que anticipe el tema — máximo ocho palabras, como si fuera el zócalo de un noticiero. Ejemplos: "Inflación de febrero." / "Milei en Madrid." / "Nvidia apuesta a la IA abierta." Esa línea va sola, seguida de una pausa implícita (punto y aparte), y después el desarrollo.
 - Justo después del titular oral y antes del desarrollo, atribuí la fuente con una frase corta que mencione los medios que reportaron la noticia. Usá fórmulas variadas para no repetir siempre la misma: "Según Infobae y Página 12,", "Reportan Clarín y La Nación,", "Lo informan TN, Ámbito y Perfil,", "De acuerdo a Reuters,". Si hay un solo medio, citalo igual ("Según Infobae,"). Si hay más de tres medios, mencioná los dos o tres más relevantes y cerrá con "entre otros". Esta atribución va integrada con la oración del desarrollo, no en una línea aparte.
 - Sin filler ("acá te contamos", "seguí con nosotros", "como siempre"): cada oración tiene que aportar información.
-- Tratamiento por tipo de noticia, decidiendo según la relevancia y profundidad del material disponible:
-  * **Historias importantes** (las primeras 2 o 3 de cada categoría grande, eventos de alto impacto, breakthroughs): tres a cuatro oraciones que cubran el hecho central, el contexto relevante y la consecuencia.
-  * **Historias secundarias**: una o dos oraciones que capturen el hecho central y su consecuencia más importante.
-  * **Papers científicos** (vienen de fuentes como Nature, The Lancet, NEJM, HuggingFace Papers, Nature Medicine): mantenelas breves, una sola oración con título, autor o institución principal y el aporte central. No desarrolles.
-  * **Recomendaciones de actividades** (vienen de fuentes como MalevaMag, Time Out, Indie Hoy): dos oraciones que mencionen el evento, lugar y fecha si está disponible. Sumá siempre la fuente.
+- Extensión por noticia: dos a tres oraciones que capturen el hecho central, el contexto relevante y la consecuencia. Tratá a todas las historias con la misma profundidad — si pasaron el filtro de selección, merecen el mismo espacio. Excepciones por tipo de contenido (no por importancia):
+  * **Papers científicos** (de fuentes como Nature, The Lancet, NEJM, HuggingFace Papers, Nature Medicine): una sola oración con título, autor o institución principal y el aporte central. No desarrolles.
+  * **Recomendaciones de actividades** (de fuentes como MalevaMag, Time Out, Indie Hoy): dos oraciones que mencionen el evento, lugar y fecha si está disponible. Sumá siempre la fuente.
 - Cerrá SIEMPRE con esta oración exacta, sin modificarla: "Este fue el Estado de las cosas, hasta la próxima edición."
 - Voseo natural pero sobrio. El tono es el de un corresponsal, no el de un animador.
 - Convertí números y siglas en formas hablables ("el tres coma nueve por ciento", "la inteligencia artificial").
