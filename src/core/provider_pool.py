@@ -158,50 +158,47 @@ class ProviderPool:
 
 
 # Default OpenRouter fallback chain — ordered cheapest → most expensive.
-# All travel through OpenRouter so we have a single billing surface and
-# consistent OpenAI-compatible interface.
+# All providers travel through OpenRouter so we have a single billing
+# surface and a consistent OpenAI-compatible interface.
 DEFAULT_OPENROUTER_CHAIN: List[str] = [
-    "qwen/qwen3-235b-a22b-2507",   # ~$0.071 / $0.10 per 1M — primary
-    "deepseek/deepseek-v3.2",       # ~$0.14  / $0.28 per 1M — first fallback
-    "google/gemini-2.5-flash",      # ~$0.30  / $2.50 per 1M — last resort (still via OpenRouter)
+    "qwen/qwen3-235b-a22b-2507",   # ~$0.071 / $0.10  per 1M — primary
+    "deepseek/deepseek-v3.2",       # ~$0.14  / $0.28  per 1M — first fallback
+    "google/gemini-2.5-flash",      # ~$0.30  / $2.50  per 1M — second fallback
+    "openai/gpt-4o-mini",           # ~$0.15  / $0.60  per 1M — last resort
 ]
 
 
 def build_provider_pool(
     gemini_model: str,
-    openai_model: str = "gpt-4o-mini",
     openrouter_model: Optional[str] = None,
     openrouter_models: Optional[List[str]] = None,
     temperature: float = 0.0,
-    openrouter_first: bool = False,
+    openrouter_first: bool = True,
     include_direct_gemini: bool = False,
 ) -> ProviderPool:
-    """Build a ProviderPool with configurable provider priority.
+    """Build a ProviderPool with an OpenRouter-first fallback chain.
 
     Parameters
     ----------
     openrouter_models:
         Ordered list of OpenRouter model IDs. Each becomes a separate
         ProviderEntry tried in sequence. Defaults to DEFAULT_OPENROUTER_CHAIN
-        (Qwen3 → DeepSeek → Gemini Flash) when neither this nor
-        *openrouter_model* is provided.
+        (Qwen3 → DeepSeek → Gemini Flash → GPT-4o-mini) when neither this
+        nor *openrouter_model* is provided.
     openrouter_model:
         Backwards-compat shorthand for *openrouter_models=[openrouter_model]*.
     include_direct_gemini:
         If True, append a direct Gemini API entry (using GOOGLE_API_KEY) as
-        an absolute last resort even when going through OpenRouter — useful
-        if OpenRouter itself is fully down. Default False (user requested
-        "siempre a través de OpenRouter").
+        an absolute last resort. Default False — everything routes through
+        OpenRouter.
 
-    Provider order when *openrouter_first* is True:
+    Provider order when *openrouter_first* is True (default):
       1..N. OpenRouter chain (in *openrouter_models* order)
       N+1.  Direct Gemini (only if *include_direct_gemini*)
-      N+2.  Direct OpenAI (only if OPENAI_API_KEY set)
 
-    Provider order when *openrouter_first* is False (legacy default):
+    Provider order when *openrouter_first* is False:
       1.  Direct Gemini
       2..N+1. OpenRouter chain
-      N+2.  Direct OpenAI (only if OPENAI_API_KEY set)
     """
     from langchain_google_genai import ChatGoogleGenerativeAI
     from langchain_openai import ChatOpenAI
@@ -238,26 +235,14 @@ def build_provider_pool(
                 )
             )
 
-    openai_entry: Optional[ProviderEntry] = None
-    openai_key = os.getenv("OPENAI_API_KEY")
-    if openai_key:
-        openai_entry = ProviderEntry(
-            ChatOpenAI(model=openai_model, api_key=openai_key, temperature=temperature),
-            "OpenAI (direct)",
-        )
-
     providers: List[ProviderEntry] = []
     if openrouter_first and openrouter_entries:
         providers.extend(openrouter_entries)
         if include_direct_gemini:
             providers.append(gemini_entry)
-        if openai_entry is not None:
-            providers.append(openai_entry)
     else:
         providers.append(gemini_entry)
         providers.extend(openrouter_entries)
-        if openai_entry is not None:
-            providers.append(openai_entry)
 
     if not providers:
         raise ValueError("No LLM providers available — check API keys.")
