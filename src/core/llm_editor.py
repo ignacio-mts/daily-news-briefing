@@ -17,11 +17,13 @@ class BriefingItem(BaseModel):
 
 class LLMEditor:
     def __init__(self, model_name: str = "gemini-flash-latest"):
-        # Heavy redaction tier: prioritize Claude Haiku 4.5 via OpenRouter for
-        # higher-quality Spanish writing, fall back to Gemini if OpenRouter fails.
+        # Redaction: Qwen3 235B Instruct 2507 via OpenRouter — frontier-class
+        # quality at a fraction of the cost ($0.071/$0.10 per 1M), strong
+        # multilingual coverage (119 languages, ~36T pre-training tokens).
+        # Falls back to Gemini if OpenRouter fails.
         self._pool = build_provider_pool(
             gemini_model=model_name,
-            openrouter_model="anthropic/claude-haiku-4.5",
+            openrouter_model="qwen/qwen3-235b-a22b-2507",
             temperature=0.2,
             openrouter_first=True,
         )

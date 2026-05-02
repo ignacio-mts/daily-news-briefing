@@ -110,11 +110,12 @@ class RadioScriptWriter:
     """
 
     def __init__(self, model_name: str = "gemini-flash-latest"):
-        # Heavy redaction tier: prioritize Claude Haiku 4.5 via OpenRouter for
-        # higher-quality Spanish/Rioplatense writing, fall back to Gemini.
+        # Radio script: Qwen3 235B Instruct 2507 via OpenRouter — strong
+        # instruction-following for the strict prompt rules, frontier-class
+        # multilingual quality at very low cost. Falls back to Gemini.
         self._pool = build_provider_pool(
             gemini_model=model_name,
-            openrouter_model="anthropic/claude-haiku-4.5",
+            openrouter_model="qwen/qwen3-235b-a22b-2507",
             temperature=0.7,
             openrouter_first=True,
         )
