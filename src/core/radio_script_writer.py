@@ -110,7 +110,14 @@ class RadioScriptWriter:
     """
 
     def __init__(self, model_name: str = "gemini-flash-latest"):
-        self._pool = build_provider_pool(gemini_model=model_name, temperature=0.7)
+        # Heavy redaction tier: prioritize Claude Haiku 4.5 via OpenRouter for
+        # higher-quality Spanish/Rioplatense writing, fall back to Gemini.
+        self._pool = build_provider_pool(
+            gemini_model=model_name,
+            openrouter_model="anthropic/claude-haiku-4.5",
+            temperature=0.7,
+            openrouter_first=True,
+        )
 
     def write_script(
         self,

@@ -162,15 +162,19 @@ def build_provider_pool(
     openai_model: str = "gpt-4o-mini",
     openrouter_model: str = "openai/gpt-4o-mini",
     temperature: float = 0.0,
+    openrouter_first: bool = False,
 ) -> ProviderPool:
-    """Build a ProviderPool with Gemini as primary and LLM fallbacks.
+    """Build a ProviderPool with configurable provider priority.
 
-    Fallback priority (when keys are set):
+    When *openrouter_first* is False (default):
       1. Gemini (primary, requires GOOGLE_API_KEY)
       2. OpenRouter (requires OPENROUTER_API_KEY) — OpenAI-compatible router
       3. OpenAI direct (requires OPENAI_API_KEY)
 
-    Add more providers here to extend routing for all stages.
+    When *openrouter_first* is True (cost-optimized):
+      1. OpenRouter (primary, requires OPENROUTER_API_KEY)
+      2. Gemini (fallback, requires GOOGLE_API_KEY)
+      3. OpenAI direct (last fallback, requires OPENAI_API_KEY)
     """
     from langchain_google_genai import ChatGoogleGenerativeAI
     from langchain_openai import ChatOpenAI
@@ -179,31 +183,43 @@ def build_provider_pool(
     if not api_key:
         raise ValueError("GOOGLE_API_KEY not set")
 
-    providers: List[ProviderEntry] = [
-        ProviderEntry(
-            ChatGoogleGenerativeAI(model=gemini_model, google_api_key=api_key, temperature=temperature),
-            "Gemini",
-        )
-    ]
+    gemini_entry = ProviderEntry(
+        ChatGoogleGenerativeAI(model=gemini_model, google_api_key=api_key, temperature=temperature),
+        "Gemini",
+    )
+
+    openrouter_entry: Optional[ProviderEntry] = None
     openrouter_key = os.getenv("OPENROUTER_API_KEY")
     if openrouter_key:
-        providers.append(
-            ProviderEntry(
-                ChatOpenAI(
-                    model=openrouter_model,
-                    api_key=openrouter_key,
-                    base_url="https://openrouter.ai/api/v1",
-                    temperature=temperature,
-                ),
-                "OpenRouter",
-            )
+        openrouter_entry = ProviderEntry(
+            ChatOpenAI(
+                model=openrouter_model,
+                api_key=openrouter_key,
+                base_url="https://openrouter.ai/api/v1",
+                temperature=temperature,
+            ),
+            f"OpenRouter ({openrouter_model})",
         )
+
+    openai_entry: Optional[ProviderEntry] = None
     openai_key = os.getenv("OPENAI_API_KEY")
     if openai_key:
-        providers.append(
-            ProviderEntry(
-                ChatOpenAI(model=openai_model, api_key=openai_key, temperature=temperature),
-                "OpenAI",
-            )
+        openai_entry = ProviderEntry(
+            ChatOpenAI(model=openai_model, api_key=openai_key, temperature=temperature),
+            "OpenAI",
         )
+
+    providers: List[ProviderEntry] = []
+    if openrouter_first and openrouter_entry is not None:
+        providers.append(openrouter_entry)
+        providers.append(gemini_entry)
+        if openai_entry is not None:
+            providers.append(openai_entry)
+    else:
+        providers.append(gemini_entry)
+        if openrouter_entry is not None:
+            providers.append(openrouter_entry)
+        if openai_entry is not None:
+            providers.append(openai_entry)
+
     return ProviderPool(providers)

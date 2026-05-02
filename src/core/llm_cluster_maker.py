@@ -76,7 +76,14 @@ class LLMClusterMaker:
     def __init__(self, model_name: str = "gemini-flash-latest", embedding_model_name: str = "paraphrase-multilingual-MiniLM-L12-v2"):
         self._embedding_model_name = embedding_model_name
         self.embeddings_model = None  # lazy-loaded when local_embeddings strategy is used
-        self._pool = build_provider_pool(gemini_model=model_name)
+        # Light tier (cluster naming + selection): prioritize DeepSeek V3.2 via
+        # OpenRouter — ~9x cheaper output, robust structured output via Pydantic.
+        # Falls back to Gemini if OpenRouter fails.
+        self._pool = build_provider_pool(
+            gemini_model=model_name,
+            openrouter_model="deepseek/deepseek-v3.2",
+            openrouter_first=True,
+        )
         # Keep a direct reference to the primary LLM for the llm-strategy code path
         self.llm = self._pool._providers[0].llm
 
