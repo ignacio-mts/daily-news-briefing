@@ -1,7 +1,7 @@
 project:
   language: "Español Rioplatense"
   global_max_stories: 30 # Total stories in the briefing
-  category_order: ["argentina", "world_news", "investigacion", "technology", "science", "business", "actividades"]
+  category_order: ["argentina", "world_news", "investigacion", "technology", "ciberseguridad", "science", "business", "actividades"]
 
 tts:
   model: "gemini-2.5-flash-preview-tts"
@@ -66,6 +66,18 @@ categories:
       - {name: "IEEE Spectrum", rss: "https://spectrum.ieee.org/rss/fulltext"}
       - {name: "Wired", rss: "https://www.wired.com/feed/rss"}
       - {name: "HuggingFace Papers", web: "https://huggingface.co/papers"}
+
+  ciberseguridad:
+    display_name: "Ciberseguridad"
+
+    interests: "Vulnerabilidades críticas (CVEs de alto impacto), brechas de datos significativas, campañas de ransomware, ataques a infraestructura crítica, malware nuevo, operaciones de actores estatales, alertas oficiales de CISA o equivalentes, análisis de policy y privacidad. Ignorá tutoriales, opinión genérica, marketing de productos de seguridad, y CVEs de bajo impacto sin explotación activa."
+    feeds:
+      - {name: "Krebs on Security", rss: "https://krebsonsecurity.com/feed/"}
+      - {name: "The Hacker News", rss: "https://feeds.feedburner.com/TheHackersNews"}
+      - {name: "Bleeping Computer", rss: "https://www.bleepingcomputer.com/feed/"}
+      - {name: "Schneier on Security", rss: "https://www.schneier.com/feed/atom/"}
+      - {name: "CISA Alerts", rss: "https://www.cisa.gov/cybersecurity-advisories/all.xml"}
+      - {name: "Troy Hunt", rss: "https://www.troyhunt.com/rss/"}
 
   science:
     display_name: "Ciencia"
