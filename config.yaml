@@ -99,11 +99,13 @@ categories:
   actividades:
     display_name: "Actividades"
 
-    interests: "Recomendaciones de actividades, eventos culturales, recitales, exposiciones, obras de teatro, festivales, ferias, lugares para visitar, restaurantes destacados, planes de fin de semana en Buenos Aires y alrededores. Priorizá agenda de los próximos 7-14 días, novedades culturales, lugares con relevancia editorial. Ignorá publicidad encubierta, listados genéricos sin curaduría, contenido evergreen sin fecha."
+    interests: "Recomendaciones de actividades culturales, exposiciones, obras de teatro, festivales, ferias, lugares para visitar, restaurantes destacados, planes de fin de semana en Buenos Aires y alrededores. PRIORIZÁ recitales y shows en Argentina en los próximos meses — bandas y artistas internacionales que vienen a BA, especialmente indie, electrónica, funk rock, rock alternativo. Mencionar fecha y venue (Movistar Arena, Niceto, Vorterix, C Art Media, etc.) cuando esté disponible. Ignorá publicidad encubierta, listados genéricos sin curaduría, contenido evergreen sin fecha, releases discográficos sin tour asociado, conciertos de tributo, y eventos chicos de bandas argentinas de bajo perfil."
     feeds:
       - {name: "MalevaMag", rss: "https://malevamag.com/feed/"}
       - {name: "Time Out Buenos Aires", rss: "https://www.timeout.com/es/buenos-aires/feed.rss"}
-      - {name: "Indie Hoy", rss: "https://indiehoy.com/feed/"}
+      - {name: "Indie Hoy Recitales", rss: "https://indiehoy.com/category/recitales/feed/"}
+      - {name: "Pitchfork News", rss: "https://pitchfork.com/rss/news/"}
+      - {name: "Stereogum", rss: "https://www.stereogum.com/feed/"}
 
   business:
     display_name: "Negocios"
