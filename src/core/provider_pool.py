@@ -169,14 +169,12 @@ DEFAULT_OPENROUTER_CHAIN: List[str] = [
 
 
 def build_provider_pool(
-    gemini_model: str,
+    gemini_model: Optional[str] = None,
     openrouter_model: Optional[str] = None,
     openrouter_models: Optional[List[str]] = None,
     temperature: float = 0.0,
-    openrouter_first: bool = True,
-    include_direct_gemini: bool = False,
 ) -> ProviderPool:
-    """Build a ProviderPool with an OpenRouter-first fallback chain.
+    """Build a ProviderPool backed entirely by OpenRouter.
 
     Parameters
     ----------
@@ -187,25 +185,18 @@ def build_provider_pool(
         nor *openrouter_model* is provided.
     openrouter_model:
         Backwards-compat shorthand for *openrouter_models=[openrouter_model]*.
-    include_direct_gemini:
-        If True, append a direct Gemini API entry (using GOOGLE_API_KEY) as
-        an absolute last resort. Default False — everything routes through
-        OpenRouter.
+    gemini_model:
+        Deprecated/ignored — kept for call-site backwards compatibility.
+        All routing now goes through OpenRouter.
 
-    Provider order when *openrouter_first* is True (default):
+    Provider order:
       1..N. OpenRouter chain (in *openrouter_models* order)
-      N+1.  Direct Gemini (only if *include_direct_gemini*)
-
-    Provider order when *openrouter_first* is False:
-      1.  Direct Gemini
-      2..N+1. OpenRouter chain
     """
-    from langchain_google_genai import ChatGoogleGenerativeAI
     from langchain_openai import ChatOpenAI
 
-    api_key = os.getenv("GOOGLE_API_KEY")
-    if not api_key:
-        raise ValueError("GOOGLE_API_KEY not set")
+    openrouter_key = os.getenv("OPENROUTER_API_KEY")
+    if not openrouter_key:
+        raise ValueError("OPENROUTER_API_KEY not set")
 
     # Resolve OpenRouter chain
     if openrouter_models is None:
@@ -214,37 +205,20 @@ def build_provider_pool(
         else:
             openrouter_models = DEFAULT_OPENROUTER_CHAIN
 
-    gemini_entry = ProviderEntry(
-        ChatGoogleGenerativeAI(model=gemini_model, google_api_key=api_key, temperature=temperature),
-        "Gemini (direct)",
-    )
-
-    openrouter_entries: List[ProviderEntry] = []
-    openrouter_key = os.getenv("OPENROUTER_API_KEY")
-    if openrouter_key:
-        for model_id in openrouter_models:
-            openrouter_entries.append(
-                ProviderEntry(
-                    ChatOpenAI(
-                        model=model_id,
-                        api_key=openrouter_key,
-                        base_url="https://openrouter.ai/api/v1",
-                        temperature=temperature,
-                    ),
-                    f"OpenRouter ({model_id})",
-                )
-            )
-
-    providers: List[ProviderEntry] = []
-    if openrouter_first and openrouter_entries:
-        providers.extend(openrouter_entries)
-        if include_direct_gemini:
-            providers.append(gemini_entry)
-    else:
-        providers.append(gemini_entry)
-        providers.extend(openrouter_entries)
+    providers: List[ProviderEntry] = [
+        ProviderEntry(
+            ChatOpenAI(
+                model=model_id,
+                api_key=openrouter_key,
+                base_url="https://openrouter.ai/api/v1",
+                temperature=temperature,
+            ),
+            f"OpenRouter ({model_id})",
+        )
+        for model_id in openrouter_models
+    ]
 
     if not providers:
-        raise ValueError("No LLM providers available — check API keys.")
+        raise ValueError("No LLM providers available — check OPENROUTER_API_KEY.")
 
     return ProviderPool(providers)

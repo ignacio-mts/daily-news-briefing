@@ -76,11 +76,8 @@ class LLMClusterMaker:
     def __init__(self, model_name: str = "gemini-flash-latest", embedding_model_name: str = "paraphrase-multilingual-MiniLM-L12-v2"):
         self._embedding_model_name = embedding_model_name
         self.embeddings_model = None  # lazy-loaded when local_embeddings strategy is used
-        # Routes through OpenRouter chain: Qwen3 → DeepSeek → Gemini Flash.
-        self._pool = build_provider_pool(
-            gemini_model=model_name,
-            openrouter_first=True,
-        )
+        # Routes through OpenRouter chain: Qwen3 → DeepSeek → Gemini Flash → GPT-4o-mini.
+        self._pool = build_provider_pool()
         # Keep a direct reference to the primary LLM for the llm-strategy code path
         self.llm = self._pool._providers[0].llm
 

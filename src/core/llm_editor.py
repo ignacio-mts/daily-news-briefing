@@ -17,14 +17,9 @@ class BriefingItem(BaseModel):
 
 class LLMEditor:
     def __init__(self, model_name: str = "gemini-flash-latest"):
-        # Routes through OpenRouter chain: Qwen3 → DeepSeek → Gemini Flash.
-        # Each step is more expensive than the previous, falling through only
-        # on rate-limit / 5xx errors. Always via OpenRouter.
-        self._pool = build_provider_pool(
-            gemini_model=model_name,
-            temperature=0.2,
-            openrouter_first=True,
-        )
+        # Routes through OpenRouter chain: Qwen3 → DeepSeek → Gemini Flash →
+        # GPT-4o-mini. Falls through only on rate-limit / 5xx errors.
+        self._pool = build_provider_pool(temperature=0.2)
 
     def write_story(self, articles: List[Dict[str, Any]], language: str = "English") -> BriefingItem:
         """Writes a briefing item from a list of related articles."""

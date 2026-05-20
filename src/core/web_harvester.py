@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup
 import markdownify
 import trafilatura
 
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_openai import ChatOpenAI
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
 
@@ -61,16 +61,17 @@ class ArticleList(BaseModel):
     articles: List[ArticleLink] = Field(description="A list of news articles extracted from the page")
 
 def extract_news_links_with_llm(base_url: str, markdown_content: str) -> List[Dict[str, str]]:
-    """Uses Gemini Flash to extract article links from the markdown with structured output."""
-    api_key = os.getenv("GOOGLE_API_KEY")
+    """Uses an OpenRouter LLM to extract article links from the markdown with structured output."""
+    api_key = os.getenv("OPENROUTER_API_KEY")
     if not api_key:
-        logger.error("GOOGLE_API_KEY not set")
+        logger.error("OPENROUTER_API_KEY not set")
         return []
-        
-    llm = ChatGoogleGenerativeAI(
-        model="gemini-flash-latest",
-        google_api_key=api_key,
-        temperature=0.0
+
+    llm = ChatOpenAI(
+        model="qwen/qwen3-235b-a22b-2507",
+        api_key=api_key,
+        base_url="https://openrouter.ai/api/v1",
+        temperature=0.0,
     ).with_structured_output(ArticleList)
     
     prompt = ChatPromptTemplate.from_messages([

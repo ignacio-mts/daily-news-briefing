@@ -142,98 +142,80 @@ class TTSProvider:
 
 
 # ---------------------------------------------------------------------------
-# Gemini TTS provider
+# OpenRouter TTS provider (OpenAI gpt-4o-mini-tts via OpenRouter)
 # ---------------------------------------------------------------------------
 
-class GeminiTTSProvider(TTSProvider):
+class OpenRouterTTSProvider(TTSProvider):
     """
-    Gemini TTS via google-genai SDK.
+    TTS via OpenRouter's OpenAI-compatible audio/speech endpoint.
 
-    - System instruction is prepended to text (Gemini TTS doesn't have a
-      dedicated system_instruction field for audio modality).
-    - Returns raw 24kHz 16-bit mono PCM, wrapped in a WAV header internally.
-    - max_chunk_chars = None: Gemini handles long text natively, no splitting needed.
-    - Raises QuotaExhaustedError on daily quota / spending cap (non-recoverable).
+    - Uses the OpenAI SDK pointed at OpenRouter's base_url.
+    - gpt-4o-mini-tts supports the `instructions` parameter for accent/style
+      (verified to pass through OpenRouter).
+    - max_chunk_chars = 4096 (per-request character limit). Longer scripts are
+      split at story/sentence boundaries and concatenated.
+    - Requests PCM (24kHz 16-bit mono) and wraps it in a WAV header so chunks
+      concatenate cleanly via soundfile. (OpenRouter's TTS endpoint only
+      supports mp3 and pcm — not wav.)
     """
 
-    name = "Gemini"
-    max_chunk_chars = None
+    name = "OpenRouter"
+    max_chunk_chars = 4096
+    _PCM_SAMPLE_RATE = 24000
 
-    def __init__(self, model: str, voice: str, system_instruction: str, api_key: str):
-        from google import genai
-        self._client = genai.Client(api_key=api_key)
+    def __init__(self, model: str, voice: str, instructions: str, api_key: str):
+        from openai import OpenAI
+        self._client = OpenAI(api_key=api_key, base_url="https://openrouter.ai/api/v1")
         self._model = model
         self._voice = voice
-        self._system_instruction = system_instruction
+        self._instructions = instructions
 
     def synthesize(self, text: str) -> bytes:
-        from google.genai import types
+        sub_chunks = self._split_text(text)
+        wav_parts = [self._call_api(s) for s in sub_chunks]
+        if len(wav_parts) == 1:
+            return wav_parts[0]
+        return self._concat_wavs(wav_parts)
 
-        styled_text = f"{self._system_instruction}\n\n{text}"
+    def _call_api(self, text: str) -> bytes:
+        kwargs: dict = dict(
+            model=self._model,
+            voice=self._voice,
+            input=text,
+            response_format="pcm",
+        )
+        if self._instructions:
+            kwargs["instructions"] = self._instructions
 
         for attempt in range(2):
             try:
-                response = self._client.models.generate_content(
-                    model=self._model,
-                    contents=styled_text,
-                    config=types.GenerateContentConfig(
-                        response_modalities=["AUDIO"],
-                        speech_config=types.SpeechConfig(
-                            voice_config=types.VoiceConfig(
-                                prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                                    voice_name=self._voice
-                                )
-                            )
-                        ),
-                    ),
-                )
-                pcm = (
-                    response.candidates
-                    and response.candidates[0].content
-                    and response.candidates[0].content.parts
-                    and response.candidates[0].content.parts[0].inline_data
-                    and response.candidates[0].content.parts[0].inline_data.data
-                )
-                if not pcm:
-                    raise RuntimeError("Empty audio response from Gemini TTS")
-                return self._pcm_to_wav(pcm)
-
+                response = self._client.audio.speech.create(**kwargs)
+                return self._pcm_to_wav(response.read())
             except Exception as e:
                 err = str(e)
-                if any(code in err for code in ("INVALID_ARGUMENT", "API_KEY", "PERMISSION_DENIED")):
-                    raise RuntimeError(f"Gemini TTS non-retryable error: {err[:120]}")
-
-                if _is_rate_limit(err):
-                    if _is_quota_exhausted(err):
-                        raise QuotaExhaustedError(
-                            f"Gemini TTS quota/spending cap exhausted: {err[:120]}"
-                        )
-                    # RPM limit — retry once
-                    if attempt == 0:
-                        delay = _RETRY_BASE_DELAY
-                        logger.warning(f"Gemini RPM limit, retrying in {delay}s")
-                        time.sleep(delay)
-                        continue
-                    raise RuntimeError(f"Gemini TTS rate limited: {err[:80]}")
-
-                if attempt == 0:
-                    logger.warning(f"Gemini TTS transient error, retrying in {_RETRY_BASE_DELAY}s: {err[:80]}")
+                if _is_quota_exhausted(err):
+                    raise QuotaExhaustedError(
+                        f"OpenRouter TTS quota/spending cap exhausted: {err[:120]}"
+                    )
+                if attempt == 0 and _is_rate_limit(err):
+                    logger.warning(f"OpenRouter TTS rate limit, retrying in {_RETRY_BASE_DELAY}s: {err[:80]}")
                     time.sleep(_RETRY_BASE_DELAY)
                     continue
-                raise RuntimeError(f"Gemini TTS failed: {err[:120]}")
+                raise RuntimeError(f"OpenRouter TTS failed: {err[:120]}")
 
-        raise RuntimeError("Gemini TTS: exhausted retries")
+        raise RuntimeError("OpenRouter TTS: exhausted retries")
 
-    @staticmethod
-    def _pcm_to_wav(pcm: bytes) -> bytes:
+    def _pcm_to_wav(self, pcm: bytes) -> bytes:
         """Wrap raw 24kHz 16-bit mono PCM bytes in a WAV header."""
+        if not pcm:
+            raise RuntimeError("Empty audio response from OpenRouter TTS")
         buf = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
         buf.close()
         try:
             with wave.open(buf.name, "wb") as wf:
                 wf.setnchannels(1)
                 wf.setsampwidth(2)
-                wf.setframerate(24000)
+                wf.setframerate(self._PCM_SAMPLE_RATE)
                 wf.writeframes(pcm)
             with open(buf.name, "rb") as f:
                 return f.read()
@@ -250,7 +232,8 @@ class GeminiTTSProvider(TTSProvider):
 
 class AudioMaker:
     """
-    Orchestrates TTS generation using Gemini TTS as the only provider.
+    Orchestrates TTS generation using OpenRouter (gpt-4o-mini-tts) as the
+    only provider.
 
     On QuotaExhaustedError or unrecoverable failure, the briefing run
     aborts the audio stage but the rest of the pipeline (PDF + email)
@@ -259,32 +242,30 @@ class AudioMaker:
 
     def __init__(
         self,
-        model: str = "gemini-2.5-flash-preview-tts",
-        voice: str = "Aoede",
+        model: str = "openai/gpt-4o-mini-tts-2025-12-15",
+        voice: str = "marin",
         system_instruction: str = (
-            "Hablá en español rioplatense neutro, con el ritmo y la cadencia "
-            "de un conductor de radio informativa de Buenos Aires. "
-            "El tono es cálido, claro y profesional. Ritmo ágil y constante. "
-            "Pronunciá las eses con suavidad, sin silbido ni énfasis. "
-            "Sonido limpio y seco, sin eco ni reverberación."
+            "Hablá en español rioplatense argentino, con el ritmo y la cadencia "
+            "de una conductora de radio informativa de Buenos Aires. "
+            "El tono es cálido, claro y profesional. Ritmo ágil y constante."
         ),
     ):
-        google_key = os.getenv("GOOGLE_API_KEY")
-        if not google_key:
-            raise ValueError("GOOGLE_API_KEY not set")
+        openrouter_key = os.getenv("OPENROUTER_API_KEY")
+        if not openrouter_key:
+            raise ValueError("OPENROUTER_API_KEY not set")
 
         try:
-            gemini = GeminiTTSProvider(
+            provider = OpenRouterTTSProvider(
                 model=model,
                 voice=voice,
-                system_instruction=system_instruction,
-                api_key=google_key,
+                instructions=system_instruction,
+                api_key=openrouter_key,
             )
         except ImportError:
-            logger.error("google-genai is not installed. Run: uv add google-genai")
+            logger.error("openai package is not installed. Run: uv add openai")
             raise
 
-        self._providers: list[TTSProvider] = [gemini]
+        self._providers: list[TTSProvider] = [provider]
         self._providers_lock = threading.Lock()
 
     def generate_audio(self, text: str, output_path: str) -> str | None:

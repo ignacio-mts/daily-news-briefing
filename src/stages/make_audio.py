@@ -71,16 +71,16 @@ def run_make_audio(target_dir: str = None) -> str | None:
     config = _load_config()
     tts_cfg = config.get("tts", {})
 
-    console.rule("[bold cyan]Step 6b: Synthesizing Audio (Gemini TTS)[/bold cyan]")
+    console.rule("[bold cyan]Step 6b: Synthesizing Audio (OpenRouter TTS)[/bold cyan]")
     try:
         maker = AudioMaker(
-            model=tts_cfg.get("model", "gemini-2.5-flash-preview-tts"),
-            voice=tts_cfg.get("voice", "Aoede"),
+            model=tts_cfg.get("model", "openai/gpt-4o-mini-tts-2025-12-15"),
+            voice=tts_cfg.get("voice", "marin"),
             system_instruction=tts_cfg.get(
                 "system_instruction",
                 (
-                    "Hablá en español rioplatense neutro, con el ritmo y la cadencia "
-                    "de un conductor de radio informativa de Buenos Aires. "
+                    "Hablá en español rioplatense argentino, con el ritmo y la cadencia "
+                    "de una conductora de radio informativa de Buenos Aires. "
                     "El tono es cálido, claro y profesional."
                 ),
             ),
