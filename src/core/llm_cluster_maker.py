@@ -337,21 +337,30 @@ class LLMClusterMaker:
             # Dict to collect label → summary across all batches
             summaries_map: Dict[int, str] = {}
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
+            # max_workers kept low to stay within OpenRouter rate limits — the
+            # whole pipeline fires many concurrent LLM calls across categories.
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
                 future_to_batch_idx = {
                     executor.submit(self._get_batch_cluster_summaries, batch): idx
                     for idx, batch in enumerate(batches)
                 }
                 for future in concurrent.futures.as_completed(future_to_batch_idx):
                     batch_idx = future_to_batch_idx[future]
-                    # Let the exception propagate — no fallback to original titles
-                    batch_summaries = future.result()
-                    summaries_map.update(batch_summaries)
-                    if console:
-                        console.print(f"     [dim]✓ Batch {batch_idx + 1}/{n_batches} done[/dim]")
+                    # Resilient: a failed batch (rate limit, parse error) doesn't
+                    # kill the stage — its clusters become "missing" and are
+                    # retried below, then fall back to a cleaned title if needed.
+                    try:
+                        batch_summaries = future.result()
+                        summaries_map.update(batch_summaries)
+                        if console:
+                            console.print(f"     [dim]✓ Batch {batch_idx + 1}/{n_batches} done[/dim]")
+                    except Exception as e:
+                        logger.warning(f"Batch {batch_idx + 1}/{n_batches} in '{category}' failed: {str(e)[:120]}")
+                        if console:
+                            console.print(f"     [yellow]⚠ Batch {batch_idx + 1}/{n_batches} failed, will retry its clusters[/yellow]")
 
-            # Retry any clusters the LLM omitted from its responses (model sometimes
-            # drops items from large batches). One retry pass with smaller batches.
+            # Retry any clusters the LLM omitted or that came from a failed batch.
+            # One retry pass with smaller batches.
             missing_labels = [label for label in clusters_dict if label not in summaries_map]
             if missing_labels:
                 logger.warning(
@@ -366,20 +375,34 @@ class LLMClusterMaker:
                     {label: clusters_dict[label] for label in missing_labels[i:i + RETRY_BATCH_SIZE]}
                     for i in range(0, len(missing_labels), RETRY_BATCH_SIZE)
                 ]
-                with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
                     retry_futures = {
                         executor.submit(self._get_batch_cluster_summaries, b): b
                         for b in retry_batches
                     }
                     for future in concurrent.futures.as_completed(retry_futures):
-                        summaries_map.update(future.result())
+                        try:
+                            summaries_map.update(future.result())
+                        except Exception as e:
+                            logger.warning(f"Retry batch in '{category}' failed: {str(e)[:120]}")
 
+                # Final fallback: for any cluster still without a summary, use a
+                # cleaned version of its first article title. Losing a few summary
+                # rewrites is far better than failing the entire daily briefing.
                 still_missing = [label for label in clusters_dict if label not in summaries_map]
                 if still_missing:
-                    raise Exception(
-                        f"LLM response still missing summaries for {len(still_missing)} cluster(s) "
-                        f"in category '{category}' after retry. Cannot fall back to original titles."
+                    logger.warning(
+                        f"{len(still_missing)} cluster(s) in '{category}' still missing after retry "
+                        f"— falling back to article titles."
                     )
+                    if console:
+                        console.print(
+                            f"  [yellow]⚠ {len(still_missing)} cluster(s) using fallback titles[/yellow]"
+                        )
+                    for label in still_missing:
+                        arts = clusters_dict[label]
+                        raw_title = (arts[0].get("title") or "").strip() if arts else ""
+                        summaries_map[label] = raw_title[:160] if raw_title else "Noticia sin título"
 
             for label, cluster_arts in clusters_dict.items():
                 art_ids = [a['temp_id'] for a in cluster_arts]
