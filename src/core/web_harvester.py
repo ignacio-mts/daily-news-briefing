@@ -72,6 +72,7 @@ def extract_news_links_with_llm(base_url: str, markdown_content: str) -> List[Di
         api_key=api_key,
         base_url="https://openrouter.ai/api/v1",
         temperature=0.0,
+        extra_body={"provider": {"sort": "throughput", "allow_fallbacks": True}},
     ).with_structured_output(ArticleList)
     
     prompt = ChatPromptTemplate.from_messages([

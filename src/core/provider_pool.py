@@ -67,7 +67,10 @@ class ProviderPool:
     Add more providers to the list passed at init to extend routing.
     """
 
-    RECOVERY_WAIT = 60  # seconds — typical RPM window
+    # OpenRouter upstream-provider throttles reset faster than a 60s RPM window,
+    # and provider-level fallback (sort=throughput, allow_fallbacks) handles most
+    # 429s server-side before we ever rotate models.
+    RECOVERY_WAIT = 20  # seconds
 
     def __init__(self, providers: List[ProviderEntry]):
         self._providers = providers
@@ -205,6 +208,12 @@ def build_provider_pool(
         else:
             openrouter_models = DEFAULT_OPENROUTER_CHAIN
 
+    # Provider routing: prefer high-throughput upstream providers and let
+    # OpenRouter fall back across all providers of a model on 429/5xx. This
+    # absorbs most upstream throttling server-side before our circuit breaker
+    # ever rotates to the next model in the chain.
+    provider_routing = {"sort": "throughput", "allow_fallbacks": True}
+
     providers: List[ProviderEntry] = [
         ProviderEntry(
             ChatOpenAI(
@@ -212,6 +221,7 @@ def build_provider_pool(
                 api_key=openrouter_key,
                 base_url="https://openrouter.ai/api/v1",
                 temperature=temperature,
+                extra_body={"provider": provider_routing},
             ),
             f"OpenRouter ({model_id})",
         )
