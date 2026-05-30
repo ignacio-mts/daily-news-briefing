@@ -150,8 +150,14 @@ class OpenRouterTTSProvider(TTSProvider):
     TTS via OpenRouter's OpenAI-compatible audio/speech endpoint.
 
     - Uses the OpenAI SDK pointed at OpenRouter's base_url.
-    - gpt-4o-mini-tts supports the `instructions` parameter for accent/style
-      (verified to pass through OpenRouter).
+    - Style/accent direction is delivered one of two ways, depending on model:
+        * OpenAI gpt-4o-mini-tts: via the dedicated `instructions` parameter
+          (verified to pass through OpenRouter).
+        * Google Gemini TTS (e.g. google/gemini-3.1-flash-tts-preview): Gemini
+          has no `instructions` field for the speech endpoint, so the direction
+          is prepended to the input text as a natural-language prompt — Gemini
+          interprets the leading directive as style and speaks only the content.
+          (Same approach the previous native Gemini provider used.)
     - max_chunk_chars = 4096 (per-request character limit). Longer scripts are
       split at story/sentence boundaries and concatenated.
     - Requests PCM (24kHz 16-bit mono) and wraps it in a WAV header so chunks
@@ -169,6 +175,9 @@ class OpenRouterTTSProvider(TTSProvider):
         self._model = model
         self._voice = voice
         self._instructions = instructions
+        # Gemini TTS steers delivery via a leading prompt rather than the
+        # `instructions` field; detect it so we route the direction correctly.
+        self._style_in_prompt = "gemini" in model.lower() or model.lower().startswith("google/")
 
     def synthesize(self, text: str) -> bytes:
         sub_chunks = self._split_text(text)
@@ -178,14 +187,19 @@ class OpenRouterTTSProvider(TTSProvider):
         return self._concat_wavs(wav_parts)
 
     def _call_api(self, text: str) -> bytes:
+        input_text = text
         kwargs: dict = dict(
             model=self._model,
             voice=self._voice,
-            input=text,
+            input=input_text,
             response_format="pcm",
         )
         if self._instructions:
-            kwargs["instructions"] = self._instructions
+            if self._style_in_prompt:
+                # Prepend the style direction to the spoken text for Gemini.
+                kwargs["input"] = f"{self._instructions}\n\n{text}"
+            else:
+                kwargs["instructions"] = self._instructions
 
         for attempt in range(2):
             try:
@@ -232,8 +246,8 @@ class OpenRouterTTSProvider(TTSProvider):
 
 class AudioMaker:
     """
-    Orchestrates TTS generation using OpenRouter (gpt-4o-mini-tts) as the
-    only provider.
+    Orchestrates TTS generation using OpenRouter as the only provider
+    (model/voice configured via config.yaml; default Gemini Flash TTS).
 
     On QuotaExhaustedError or unrecoverable failure, the briefing run
     aborts the audio stage but the rest of the pipeline (PDF + email)
@@ -242,11 +256,11 @@ class AudioMaker:
 
     def __init__(
         self,
-        model: str = "openai/gpt-4o-mini-tts-2025-12-15",
-        voice: str = "marin",
+        model: str = "google/gemini-3.1-flash-tts-preview",
+        voice: str = "Aoede",
         system_instruction: str = (
-            "Hablá en español rioplatense argentino, con el ritmo y la cadencia "
-            "de una conductora de radio informativa de Buenos Aires. "
+            "Hablá en español rioplatense neutro, con el ritmo y la cadencia "
+            "de un conductor de radio informativa de Buenos Aires. "
             "El tono es cálido, claro y profesional. Ritmo ágil y constante."
         ),
     ):

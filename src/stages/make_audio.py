@@ -74,8 +74,8 @@ def run_make_audio(target_dir: str = None) -> str | None:
     console.rule("[bold cyan]Step 6b: Synthesizing Audio (OpenRouter TTS)[/bold cyan]")
     try:
         maker = AudioMaker(
-            model=tts_cfg.get("model", "openai/gpt-4o-mini-tts-2025-12-15"),
-            voice=tts_cfg.get("voice", "marin"),
+            model=tts_cfg.get("model", "google/gemini-3.1-flash-tts-preview"),
+            voice=tts_cfg.get("voice", "Aoede"),
             system_instruction=tts_cfg.get(
                 "system_instruction",
                 (
