@@ -441,18 +441,30 @@ class LLMClusterMaker:
         parser = PydanticOutputParser(pydantic_object=SelectionOutput)
         
         prompt = ChatPromptTemplate.from_messages([
-            ("system", "You are an expert Editor-in-Chief. Your task is to select the most important stories for a daily briefing."),
+            ("system", "You are an expert Editor-in-Chief for a premium daily briefing. "
+                       "Your reader is an informed adult in Argentina who wants to understand what genuinely matters in the world and in their country. "
+                       "They value substance, consequence and analysis. They want FACTS, not opinions. They have ZERO interest in service/utility journalism, "
+                       "opinion/editorial content, filler or clickbait. Be a strict, discerning editor: relevance and impact for THIS reader come first."),
             ("user", """Here is a list of news clusters (stories).
-            
+
             Task:
-            1. You MUST select EXACTLY {max_stories} stories total from the provided list. If you are provided fewer than {max_stories} stories, return all of them.
+            1. Select UP TO {max_stories} stories total from the provided list. {max_stories} is a MAXIMUM, not a quota: only include a story if it is genuinely important and relevant for the reader. It is better to return fewer high-quality stories than to pad the briefing with weak ones. If fewer than {max_stories} stories are worthy, return only the worthy ones.
             2. **Assign a Category**: For each selected story, assign it to one of the following categories based on its content: {categories_list}.
             3. **Prioritize Interests**: Use the following interests map to decide what is important for each category:
             {interests_json}
-            
+
+            Editorial criteria — judge every story by these:
+            - **Facts, not opinion (applies to ALL categories)**: Select reporting on events and facts. REJECT opinion pieces, editorials, op-eds, columns, analysis whose value is the author's viewpoint, hot-takes and commentary. Report what happened, not what someone thinks about it.
+            - **Sports — only exceptional events (ALL categories)**: Include sports ONLY for truly exceptional events: World Cups, Copa Libertadores, finals and key results of national teams or top clubs in major international competitions, Grand Slam results, Olympics, world championships. REJECT local-league matches, minor leagues, routine fixtures and match chronicles without wider significance.
+            - **Impact & relevance**: Prefer stories with real significance and consequences for the reader. A story's importance is about WHAT happened and WHY it matters, not raw article count.
+            - **REJECT service / utility journalism**: discard "how-to" and "where/when" pieces — e.g. where or how to vote, electoral-roll lookups, how to do paperwork, schedules, holidays, payment calendars, step-by-step guides, "everything you need to know" explainers. For an election, the relevant story is the RESULT and its consequences, never the voting logistics.
+            - **REJECT filler**: celebrity gossip, soft human-interest with no wider significance, virals, curiosities, horoscopes, weather, clickbait listicles, and routine police-blotter items without national relevance.
+            - **Avoid niche-audience pieces** whose only value is to a small specific group (e.g. logistics for a diaspora in another country) — unless the underlying event has broad importance.
+            - For each selected story, your `reason` should state concisely why it matters for the reader.
+
             Clusters:
             {clusters_text}
-            
+
             {format_instructions}
             """)
         ])

@@ -11,7 +11,7 @@ tts:
 categories:
   argentina:
     display_name: "Argentina"
-    interests: "Economía argentina, política, cultura, geopolítica. En deportes, solo noticias de alto impacto: títulos importantes, transferencias de primer nivel, resultados clave de selecciones nacionales o clubes argentinos en competencias internacionales. Ignorar resultados de liga menores, crónicas de partidos sin trascendencia, o noticias deportivas de rutina."
+    interests: "Noticias de impacto nacional para un lector argentino informado: economía (inflación, dólar, política monetaria y fiscal, paritarias, actividad), política (Gobierno, Congreso, justicia, provincias, elecciones argentinas y sus resultados/implicancias), sociedad, cultura y geopolítica con peso real en el país. En deportes, SOLO eventos excepcionales: Mundiales, Copa Libertadores, finales y resultados clave de selecciones nacionales o clubes argentinos en competencias internacionales importantes, resultados en Grand Slams, Juegos Olímpicos, campeonatos del mundo. Descartar partidos de liga local, ligas menores, fechas de rutina y crónicas de partidos sin trascendencia. IGNORAR: periodismo de servicio y contenido utilitario (dónde/cómo votar, padrón electoral, cómo hacer trámites, horarios, feriados, guías paso a paso, calendarios de pago, 'todo lo que tenés que saber'), policiales de rutina y crónica roja sin relevancia nacional, farándula y espectáculos, horóscopos, clima, listas tipo clickbait, resultados de liga menores y crónicas de partidos sin trascendencia."
     feeds:
       - {name: "TN", rss: "https://tn.com.ar/rss.xml", web: "https://tn.com.ar"}
       - {name: "La Nacion", rss: "https://www.lanacion.com.ar/arc/outboundfeeds/rss/?outputType=xml"}
@@ -29,7 +29,7 @@ categories:
   world_news:
     display_name: "Mundo"
 
-    interests: "Geopolítica, elecciones, eventos globales significativos, guerras, mercados financieros."
+    interests: "Acontecimientos internacionales de relevancia global, contados desde su significado e impacto, no desde la logística. Geopolítica y diplomacia entre potencias, guerras y conflictos armados, crisis políticas e institucionales, resultados de elecciones importantes y sus consecuencias (quién ganó y qué implica, NO cómo ni dónde se vota), economía y mercados globales, catástrofes y eventos de gran escala. El criterio es la importancia mundial del hecho para un lector argentino que quiere entender el mundo. IGNORAR: periodismo de servicio y contenido para diásporas o públicos locales puntuales (dónde votan los extranjeros en otro país, cómo tramitar, guías paso a paso), interés humano blando sin trascendencia, farándula y celebridades, virales y curiosidades, y cobertura hiperlocal de un país sin proyección internacional."
     feeds:
       - {name: "BBC World", rss: "http://feeds.bbci.co.uk/news/world/rss.xml"}
       - {name: "The Guardian", rss: "https://www.theguardian.com/world/rss"}
@@ -44,7 +44,7 @@ categories:
   investigacion:
     display_name: "Investigación"
 
-    interests: "Periodismo de investigación, filtraciones, corrupción, crimen organizado, abuso de poder, documentos clasificados, inteligencia abierta (OSINT)."
+    interests: "Periodismo de investigación con hallazgos concretos: filtraciones, corrupción, crimen organizado, abuso de poder, documentos clasificados, inteligencia abierta (OSINT). PRIORIZÁ investigaciones que revelan algo nuevo y de peso, con impacto político, económico o social. IGNORAR: notas metodológicas o de proceso sin hallazgo, opinión y columnas, contenido promocional de la organización, y piezas de seguimiento menores sin novedad sustantiva."
     feeds:
       - {name: "ICIJ", rss: "https://www.icij.org/feed/"}
       - {name: "OCCRP", rss: "https://www.occrp.org/en/feed/"}
@@ -54,7 +54,7 @@ categories:
   technology:
     display_name: "Tecnología"
 
-    interests: "Inteligencia artificial, hardware, programación, startups tecnológicas, criptomonedas, computación cuántica, exploración espacial, biotecnología, robótica, realidad aumentada, impresión 3D, nanotecnología. También papers científicos importantes en IA, machine learning, computer science: nuevos modelos, arquitecturas, técnicas o resultados de investigación destacados."
+    interests: "Inteligencia artificial, hardware, programación, startups tecnológicas, criptomonedas, computación cuántica, exploración espacial, biotecnología, robótica, realidad aumentada, impresión 3D, nanotecnología. También papers científicos importantes en IA, machine learning, computer science: nuevos modelos, arquitecturas, técnicas o resultados de investigación destacados. PRIORIZÁ anuncios sustantivos, lanzamientos relevantes y avances con impacto. IGNORAR: opinión y editoriales sin novedad, rants y debates de comunidad, releases de versiones menores sin importancia, reseñas de productos de consumo y guías de compra, marketing y contenido patrocinado, rumores y filtraciones sin confirmar, y drama corporativo trivial."
     feeds:
       - {name: "Slashdot", rss: "http://rss.slashdot.org/Slashdot/slashdotMain", web: "https://slashdot.org"}
       - {name: "HackerNews", rss: "https://news.ycombinator.com/rss"}
@@ -110,7 +110,7 @@ categories:
   business:
     display_name: "Negocios"
 
-    interests: "Cambios en mercados globales, grandes adquisiciones corporativas, tendencias de política económica, regulación cripto."
+    interests: "Movimientos de fondo en la economía y los negocios globales con impacto real: decisiones de bancos centrales y tasas, grandes adquisiciones y fusiones corporativas, resultados o crisis de empresas líderes, tendencias de política económica y comercial, energía y materias primas, regulación cripto y financiera. El criterio es la importancia estructural del hecho, no el ruido diario del mercado. IGNORAR: recomendaciones de inversión y stock tips ('X acciones para comprar/vender'), movimientos de rutina de índices o tickers, notas de analistas y previews de earnings, contenido promocional o patrocinado, predicciones especulativas sin fundamento, y clickbait financiero."
     feeds:
       - {name: "Investing.com", rss: "https://www.investing.com/rss/news.rss"}
       - {name: "CNBC", rss: "https://www.cnbc.com/id/100003114/device/rss/rss.html"}
