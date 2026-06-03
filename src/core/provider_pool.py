@@ -8,14 +8,92 @@ and recovery on rate-limit errors across all LLM stages.
 """
 
 import os
+import json
 import time
 import logging
 import threading
 from typing import List, Optional, TypeVar, Callable
+from urllib.request import Request, urlopen
 
 logger = logging.getLogger("news_briefing")
 
 T = TypeVar("T")
+
+# Process-wide cache so we only hit the OpenRouter key endpoint once per run.
+# Sentinel "unset" distinguishes "not fetched yet" from "fetched, unknown".
+_cached_rps: "Optional[float]" = None
+_rps_fetched = False
+
+
+def _interval_seconds(interval: str) -> float:
+    """Parse an OpenRouter interval string ('10s', '1m', '60') into seconds."""
+    interval = str(interval).strip().lower()
+    try:
+        if interval.endswith("ms"):
+            return float(interval[:-2]) / 1000.0
+        if interval.endswith("s"):
+            return float(interval[:-1])
+        if interval.endswith("m"):
+            return float(interval[:-1]) * 60.0
+        if interval.endswith("h"):
+            return float(interval[:-1]) * 3600.0
+        return float(interval)
+    except ValueError:
+        return 0.0
+
+
+def get_account_rps(timeout: float = 8.0) -> Optional[float]:
+    """Best-effort lookup of this key's allowed requests-per-second.
+
+    OpenRouter caps concurrency at roughly 1 request/sec per USD of credit
+    balance (min 1, max 500), and `GET /api/v1/key` reports the current
+    allowance in `data.rate_limit` as {requests, interval}. Returns the
+    requests-per-second figure, or None if it can't be determined (caller
+    should fall back to a static default). Cached for the process. Never raises.
+    """
+    global _cached_rps, _rps_fetched
+    if _rps_fetched:
+        return _cached_rps
+    _rps_fetched = True  # only ever try once per run, even on failure
+
+    key = os.getenv("OPENROUTER_API_KEY")
+    if not key:
+        return None
+    try:
+        req = Request(
+            "https://openrouter.ai/api/v1/key",
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        with urlopen(req, timeout=timeout) as resp:
+            data = json.load(resp).get("data", {}) or {}
+        rl = data.get("rate_limit") or {}
+        requests = float(rl.get("requests", 0) or 0)
+        secs = _interval_seconds(rl.get("interval", ""))
+        if requests <= 0 or secs <= 0:
+            logger.warning("OpenRouter rate_limit missing/unparseable — using static defaults.")
+            return None
+        _cached_rps = requests / secs
+        logger.info(
+            f"OpenRouter rate limit: {requests:g} req / {rl.get('interval')} "
+            f"= {_cached_rps:.2f} rps (is_free_tier={data.get('is_free_tier')})"
+        )
+        return _cached_rps
+    except Exception as e:
+        logger.warning(f"Could not fetch OpenRouter rate limit ({e}) — using static defaults.")
+        return None
+
+
+def recommended_max_workers(default: int, cap: int = 8, floor: int = 2) -> int:
+    """ThreadPool size that respects OpenRouter's per-key rate limit.
+
+    Maps the account's requests-per-second to a concurrency level, clamped to
+    [floor, cap] so we neither serialize unnecessarily nor burst into 429s.
+    Falls back to *default* whenever the limit can't be determined.
+    """
+    rps = get_account_rps()
+    if rps is None:
+        return default
+    return max(floor, min(cap, int(rps)))
 
 
 def is_rate_limit_error(e: Exception) -> bool:
@@ -221,6 +299,13 @@ def build_provider_pool(
                 api_key=openrouter_key,
                 base_url="https://openrouter.ai/api/v1",
                 temperature=temperature,
+                # Don't let the OpenAI SDK retry internally: the ProviderPool
+                # already handles 429s by rotating models and waiting for
+                # recovery. SDK-level retries stacked on top of pool retries are
+                # what compounded throttled-day latency. Fail fast (60s) so a
+                # stalled upstream rotates instead of hanging the whole batch.
+                max_retries=0,
+                timeout=60,
                 extra_body={"provider": provider_routing},
             ),
             f"OpenRouter ({model_id})",

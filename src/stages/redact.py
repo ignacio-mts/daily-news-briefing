@@ -13,6 +13,7 @@ from rich.live import Live
 from src.core.llm_editor import LLMEditor, BriefingItem
 from src.core.llm_cluster_maker import load_all_articles, NewsCluster, SelectedStory
 from src.core.harvest_utils import load_config
+from src.core.provider_pool import recommended_max_workers
 
 logger = logging.getLogger("news_briefing")
 console = Console()
@@ -149,7 +150,14 @@ def run_redact(target_dir: str = None):
         return i
 
     with Live(generate_table(), refresh_per_second=4, console=console) as live:
-        with ThreadPoolExecutor(max_workers=15) as executor:
+        # Every worker fires an OpenRouter LLM call. OpenRouter caps a key's
+        # rate at ~1 req/s per USD of balance, so size the pool to the account's
+        # actual allowance (falling back to 4 if it can't be read). Bursts of 15
+        # used to trip 429 storms that cascaded into pool rotation + backoff,
+        # ballooning this stage from ~12 min to 40-70 min on throttled days.
+        workers = recommended_max_workers(default=4, cap=8)
+        logger.info(f"Redact: writing {total_to_write} stories with {workers} concurrent workers.")
+        with ThreadPoolExecutor(max_workers=workers) as executor:
             futures = {}
             for i in range(total_to_write):
                 stories_state[i]["status"] = "writing"

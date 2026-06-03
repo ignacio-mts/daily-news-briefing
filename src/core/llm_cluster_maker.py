@@ -15,7 +15,7 @@ from rich.table import Table
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, BarColumn, TextColumn, TimeElapsedColumn
 
-from src.core.provider_pool import ProviderEntry, ProviderPool, is_rate_limit_error, build_provider_pool
+from src.core.provider_pool import ProviderEntry, ProviderPool, is_rate_limit_error, build_provider_pool, recommended_max_workers
 
 # Setup logging
 logger = logging.getLogger("news_briefing")
@@ -337,9 +337,12 @@ class LLMClusterMaker:
             # Dict to collect label → summary across all batches
             summaries_map: Dict[int, str] = {}
 
-            # max_workers kept low to stay within OpenRouter rate limits — the
-            # whole pipeline fires many concurrent LLM calls across categories.
-            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+            # Size concurrency to the key's OpenRouter allowance (~1 req/s per
+            # USD of balance) instead of a fixed 3, falling back to 3 if it
+            # can't be read. Keeps us within rate limits — the whole pipeline
+            # fires many concurrent LLM calls across categories.
+            name_workers = recommended_max_workers(default=3, cap=8)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=name_workers) as executor:
                 future_to_batch_idx = {
                     executor.submit(self._get_batch_cluster_summaries, batch): idx
                     for idx, batch in enumerate(batches)
@@ -375,7 +378,7 @@ class LLMClusterMaker:
                     {label: clusters_dict[label] for label in missing_labels[i:i + RETRY_BATCH_SIZE]}
                     for i in range(0, len(missing_labels), RETRY_BATCH_SIZE)
                 ]
-                with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=name_workers) as executor:
                     retry_futures = {
                         executor.submit(self._get_batch_cluster_summaries, b): b
                         for b in retry_batches
