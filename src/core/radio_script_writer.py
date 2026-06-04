@@ -7,6 +7,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 
 from src.core.provider_pool import build_provider_pool
+from src.core.weather import WeatherForecast, format_for_script
 
 logger = logging.getLogger("news_briefing")
 
@@ -14,6 +15,7 @@ _SYSTEM_PROMPT = """Sos el conductor del resumen diario de noticias. El estilo e
 
 Reglas estrictas:
 - Empezá SIEMPRE con esta línea exacta, sin modificarla: {intro_line}
+- {weather_rule}
 - Al entrar en cada sección, anunciá el nombre de la categoría con una línea corta ("Argentina.", "Mundo.", "Tecnología.", "Ciencia.", "Negocios.") y nada más.
 - Antes de cada noticia, poné una línea titular oral corta que anticipe el tema — máximo ocho palabras, como si fuera el zócalo de un noticiero. Ejemplos: "Inflación de febrero." / "Milei en Madrid." / "Nvidia apuesta a la IA abierta." Esa línea va sola, seguida de una pausa implícita (punto y aparte), y después el desarrollo.
 - Justo después del titular oral y antes del desarrollo, atribuí la fuente con una frase corta que mencione los medios que reportaron la noticia. Usá fórmulas variadas para no repetir siempre la misma: "Según Infobae y Página 12,", "Reportan Clarín y La Nación,", "Lo informan TN, Ámbito y Perfil,", "De acuerdo a Reuters,". Si hay un solo medio, citalo igual ("Según Infobae,"). Si hay más de tres medios, mencioná los dos o tres más relevantes y cerrá con "entre otros". Esta atribución va integrada con la oración del desarrollo, no en una línea aparte.
@@ -120,14 +122,33 @@ class RadioScriptWriter:
         redactions_data: Dict[str, List[Dict[str, Any]]],
         category_display_names: Dict[str, str] = None,
         folder_name: str = None,
+        weather: WeatherForecast | None = None,
     ) -> str:
         """
         Takes the redactions dict (category -> list of BriefingItem dicts)
         and returns a natural radio script string ready for TTS.
         folder_name: timestamp folder like '20260313-103500', used for the intro line.
+        weather: optional forecast prepended right after the greeting.
         """
         display = category_display_names or {}
         intro_line = _build_intro_line(folder_name) if folder_name else ""
+
+        if weather is not None:
+            weather_block = format_for_script(weather)
+            weather_rule = (
+                "Inmediatamente después de la línea de inicio y antes de la primera sección, "
+                "agregá un bloque corto del clima en dos o tres oraciones máximo, sonando natural "
+                "(por ejemplo: 'En Buenos Aires, la jornada arranca con X grados y se espera una "
+                "máxima de Y, con cielo Z. Para los próximos días...'). Mencioná la máxima, "
+                "la mínima y la condición de hoy, y resumí brevemente qué se espera mañana y "
+                "los días siguientes. Usá grados Celsius (no Fahrenheit). Datos del clima:\n"
+                f"{weather_block}"
+            )
+        else:
+            weather_rule = (
+                "No hay datos de clima disponibles para esta edición: omití cualquier bloque "
+                "de clima y pasá directo a las secciones de noticias."
+            )
 
         news_parts = []
         for category, items in redactions_data.items():
@@ -152,7 +173,11 @@ class RadioScriptWriter:
             ("user", _USER_TEMPLATE),
         ])
 
-        invoke_input = {"news_content": news_content, "intro_line": intro_line}
+        invoke_input = {
+            "news_content": news_content,
+            "intro_line": intro_line,
+            "weather_rule": weather_rule,
+        }
 
         logger.info("Generating radio script with LLM...")
         script = self._pool.invoke(

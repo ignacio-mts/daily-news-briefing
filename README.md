@@ -15,6 +15,7 @@ flowchart TD
     CLUSTER["2 · cluster<br/>Agrupa noticias similares<br/>local embeddings / LLM"]
     SELECT["3 · select<br/>Elige las mejores historias — Gemini LLM"]
     REDACT["4 · redact<br/>Redacta resúmenes — Gemini LLM"]
+    WEATHER["4.5 · fetch_weather<br/>Pronóstico del día y próximos días<br/>Open-Meteo (sin API key)"]
 
     PUBLISH["5a · publish<br/>Genera PDF — WeasyPrint"]
     WRITE_SCRIPT["5b · write_script<br/>Escribe radio script — Gemini LLM"]
@@ -28,8 +29,8 @@ flowchart TD
 
     DEDUP["2.5 · dedup<br/>Filtra noticias repetidas<br/>embedding similarity vs historial"]
 
-    HARVEST --> CLUSTER --> DEDUP --> SELECT --> REDACT
-    REDACT --> PUBLISH & WRITE_SCRIPT
+    HARVEST --> CLUSTER --> DEDUP --> SELECT --> REDACT --> WEATHER
+    WEATHER --> PUBLISH & WRITE_SCRIPT
     WRITE_SCRIPT --> MAKE_AUDIO
     PUBLISH --> PAYLOAD
     MAKE_AUDIO --> PAYLOAD
@@ -43,7 +44,7 @@ flowchart TD
     classDef future fill:#f4f4f5,stroke:#a1a1aa,stroke-dasharray:5 5
 
     class PUBLISH,WRITE_SCRIPT parallel
-    class HARVEST,CLUSTER,DEDUP,SELECT,REDACT,MAKE_AUDIO sequential
+    class HARVEST,CLUSTER,DEDUP,SELECT,REDACT,WEATHER,MAKE_AUDIO sequential
 ```
 
 Los nodos azules (5a y 5b) corren en paralelo. Los nodos verdes (delivery) también corren en paralelo a partir del payload.
@@ -122,6 +123,7 @@ uv run -m src.stages.cluster
 uv run -m src.stages.dedup           # filtra duplicados vs historial
 uv run -m src.stages.select_stories
 uv run -m src.stages.redact
+uv run -m src.stages.fetch_weather   # pronóstico Open-Meteo (no requiere API key)
 uv run -m src.stages.publish         # genera PDF
 uv run -m src.stages.write_script    # genera radio_script.txt
 uv run -m src.stages.make_audio      # genera MP3 (requiere radio_script.txt)
@@ -139,6 +141,21 @@ El historial se persiste en `workspace/briefing_history.jsonl` y se cachea entre
 
 `config.yaml` controla fuentes RSS/web por categoría, el modelo TTS, la voz, y el orden de categorías en el briefing.
 
+### Clima
+
+El bloque de clima se incluye al inicio del PDF y del audio (justo después del saludo). Por defecto usa Buenos Aires; cambialo desde `config.yaml > weather`:
+
+```yaml
+weather:
+  location_name: "Buenos Aires"
+  latitude: -34.6037
+  longitude: -58.3816
+  timezone: "America/Argentina/Buenos_Aires"
+  forecast_days: 4   # hoy + 3 días siguientes
+```
+
+La fuente es [Open-Meteo](https://open-meteo.com/): gratis, sin API key, unidades métricas (°C, mm, km/h). Si la API falla, el briefing se genera sin clima — no rompe el pipeline.
+
 ## Estructura de archivos generados
 
 Cada run genera un directorio `workspace/raw_news/{timestamp}/` con:
@@ -147,6 +164,7 @@ Cada run genera un directorio `workspace/raw_news/{timestamp}/` con:
 clusters.json
 selections.json
 redactions.json
+weather.json            # pronóstico del día (opcional, si Open-Meteo respondió)
 radio_script.txt
 briefing_{timestamp}.pdf
 briefing_audio_{timestamp}.mp3

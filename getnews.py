@@ -11,6 +11,7 @@ from src.stages.redact import run_redact
 from src.stages.publish import run_publish
 from src.stages.write_script import run_write_script
 from src.stages.make_audio import run_make_audio
+from src.stages.fetch_weather import run_fetch_weather
 from src.stages.email_deliver import run_email_deliver, send_failure_notification
 from src.stages.publish_web import run_publish_web
 
@@ -70,6 +71,12 @@ def main():
     if not redact_output:
         fail("Redact")
         return
+
+    # Phase 4.5: Fetch weather (non-fatal — pipeline continues without it)
+    try:
+        run_fetch_weather(target_dir)
+    except Exception as e:
+        console.print(f"[bold yellow]Warning: Weather fetch failed ({e}) — continuing without weather block.[/bold yellow]")
 
     # Phase 5 (parallel): Publish + Write Radio Script
     console.print(Panel(

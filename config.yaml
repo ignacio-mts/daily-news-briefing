@@ -8,6 +8,15 @@ tts:
   voice: "Aoede"  # Gemini female voice — breezy, good for fast-paced news
   system_instruction: "Hablá en español rioplatense neutro, con el ritmo y la cadencia de un conductor de radio informativa de Buenos Aires. El tono es cálido, claro y profesional. Ritmo ágil y constante. Pronunciá las eses con suavidad, sin silbido ni énfasis. Sonido limpio y seco, sin eco ni reverberación."
 
+weather:
+  # Open-Meteo (gratis, sin API key, unidades métricas).
+  # Coordenadas por defecto: centro de Buenos Aires (CABA).
+  location_name: "Buenos Aires"
+  latitude: -34.6037
+  longitude: -58.3816
+  timezone: "America/Argentina/Buenos_Aires"
+  forecast_days: 4  # hoy + 3 días siguientes
+
 categories:
   argentina:
     display_name: "Argentina"

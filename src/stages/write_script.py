@@ -9,6 +9,7 @@ from rich.console import Console
 from rich.panel import Panel
 
 from src.core.radio_script_writer import RadioScriptWriter
+from src.core.weather import WeatherForecast
 
 logger = logging.getLogger("news_briefing")
 console = Console()
@@ -69,6 +70,16 @@ def run_write_script(target_dir: str = None) -> str | None:
         for cat, cfg in categories_cfg.items()
     }
 
+    # Optional weather block — produced by the fetch_weather stage.
+    weather: WeatherForecast | None = None
+    weather_file = os.path.join(target_dir, "weather.json")
+    if os.path.exists(weather_file):
+        try:
+            with open(weather_file, "r") as f:
+                weather = WeatherForecast.from_dict(json.load(f))
+        except Exception as e:
+            console.print(f"[bold yellow]Warning: could not load weather.json ({e}) — skipping weather block.[/bold yellow]")
+
     console.rule("[bold cyan]Step 6a: Writing Radio Script (Gemini LLM)[/bold cyan]")
     try:
         writer = RadioScriptWriter()
@@ -76,6 +87,7 @@ def run_write_script(target_dir: str = None) -> str | None:
             redactions_data,
             category_display_names,
             folder_name=os.path.basename(target_dir),
+            weather=weather,
         )
     except Exception as e:
         console.print(f"[bold red]Failed to generate radio script: {e}[/bold red]")

@@ -7,6 +7,7 @@ from typing import List, Dict
 from jinja2 import Environment, BaseLoader
 from weasyprint import HTML
 from src.core.llm_editor import BriefingItem
+from src.core.weather import WeatherForecast, _day_label
 
 _LOGO_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "assets", "logo.png")
 
@@ -144,6 +145,42 @@ BRIEFING_TEMPLATE = """
             color: #aaa;
             text-decoration: none;
         }
+
+        .weather {
+            margin: 0 0 2em 0;
+            padding: 1em 1.2em;
+            border: 0.5pt solid #ddd;
+            background-color: #fafafa;
+            font-size: 9.5pt;
+            color: #333;
+        }
+
+        .weather .weather-label {
+            font-size: 7.5pt;
+            font-weight: normal;
+            letter-spacing: 0.28em;
+            text-transform: uppercase;
+            color: #777;
+            margin: 0 0 0.6em 0;
+        }
+
+        .weather .weather-today {
+            font-weight: bold;
+            margin: 0 0 0.5em 0;
+            color: #000;
+        }
+
+        .weather .weather-upcoming {
+            margin: 0;
+            line-height: 1.6;
+            color: #555;
+        }
+
+        .weather .weather-upcoming li {
+            list-style: none;
+            padding: 0;
+            margin: 0;
+        }
     </style>
 </head>
 <body>
@@ -153,6 +190,26 @@ BRIEFING_TEMPLATE = """
         <p class="tagline">Resumen diario de noticias, sin bait, recopiladas y redactadas con IA.</p>
         <p class="subtitle">{{ date_str }}</p>
     </div>
+
+    {% if weather %}
+    <div class="weather">
+        <p class="weather-label">Clima · {{ weather.location_name }}</p>
+        <p class="weather-today">
+            Hoy: {{ "%.0f"|format(weather.today.temp_max) }}° / {{ "%.0f"|format(weather.today.temp_min) }}°C ·
+            {{ weather.today.condition }} · lluvia {{ weather.today.precip_prob }}%
+        </p>
+        {% if weather.upcoming %}
+        <ul class="weather-upcoming">
+        {% for day in weather.upcoming %}
+            <li>
+                {{ day.label }}: {{ "%.0f"|format(day.temp_max) }}° / {{ "%.0f"|format(day.temp_min) }}°C ·
+                {{ day.condition }} · lluvia {{ day.precip_prob }}%
+            </li>
+        {% endfor %}
+        </ul>
+        {% endif %}
+    </div>
+    {% endif %}
 
     {% for category, stories in content.items() %}
     {% if stories %}
@@ -201,6 +258,7 @@ class PDFMaker:
         content_map: Dict[str, List[BriefingItem]],
         output_path: str,
         folder_name: str = None,
+        weather: WeatherForecast | None = None,
     ) -> bool:
         """Generates a PDF from the mapped content (category -> list of stories)."""
         logger.info(f"Generating PDF at {output_path}")
@@ -226,6 +284,28 @@ class PDFMaker:
                 logo_b64 = base64.b64encode(f.read()).decode()
             logo_data_uri = f"data:image/png;base64,{logo_b64}"
 
+        weather_view = None
+        if weather is not None:
+            weather_view = {
+                "location_name": weather.location_name,
+                "today": {
+                    "temp_max": weather.today.temp_max,
+                    "temp_min": weather.today.temp_min,
+                    "condition": weather.today.condition,
+                    "precip_prob": weather.today.precip_prob,
+                },
+                "upcoming": [
+                    {
+                        "label": _day_label(d.date).capitalize(),
+                        "temp_max": d.temp_max,
+                        "temp_min": d.temp_min,
+                        "condition": d.condition,
+                        "precip_prob": d.precip_prob,
+                    }
+                    for d in weather.upcoming[:3]
+                ],
+            }
+
         env = Environment(loader=BaseLoader())
         template = env.from_string(BRIEFING_TEMPLATE)
 
@@ -235,6 +315,7 @@ class PDFMaker:
             content=content_map,
             category_names=_CATEGORY_NAMES,
             logo_data_uri=logo_data_uri,
+            weather=weather_view,
         )
 
         try:

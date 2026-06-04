@@ -9,6 +9,7 @@ from rich.panel import Panel
 
 from src.core.pdf_maker import PDFMaker
 from src.core.llm_editor import BriefingItem
+from src.core.weather import WeatherForecast
 
 logger = logging.getLogger("news_briefing")
 console = Console()
@@ -54,15 +55,25 @@ def run_publish(target_dir: str = None):
         console.print(f"[bold red]Failed to load redactions.json: {e}[/bold red]")
         return None
         
+    # Optional weather block — produced by the fetch_weather stage.
+    weather: WeatherForecast | None = None
+    weather_file = os.path.join(target_dir, "weather.json")
+    if os.path.exists(weather_file):
+        try:
+            with open(weather_file, "r") as f:
+                weather = WeatherForecast.from_dict(json.load(f))
+        except Exception as e:
+            console.print(f"[bold yellow]Warning: could not load weather.json ({e}) — skipping weather block.[/bold yellow]")
+
     publisher = PDFMaker()
-    
+
     console.rule("[bold cyan]Step 5: Publishing[/bold cyan]")
     timestamp_str = os.path.basename(target_dir) # YYYYMMDD-HHMMSS
-    ts_formatted = timestamp_str[:13] 
+    ts_formatted = timestamp_str[:13]
     output_filename = f"briefing_{ts_formatted}.pdf"
     output_path = os.path.join(target_dir, output_filename)
-    
-    if publisher.generate_pdf(final_content, output_path, folder_name=timestamp_str):
+
+    if publisher.generate_pdf(final_content, output_path, folder_name=timestamp_str, weather=weather):
         console.print(Panel(f"[bold green]Briefing Ready![/bold green]\nPath: [blue]{output_path}[/blue]", title="Success"))
         return output_path
     else:
