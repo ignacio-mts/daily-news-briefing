@@ -68,6 +68,7 @@ def run_redact(target_dir: str = None):
     project_config = config.get("project", {})
     categories_config = config.get("categories", {})
     language = project_config.get("language", "English")
+    reader_profile = project_config.get("reader_profile", "")
 
     editor = LLMEditor()
     
@@ -139,7 +140,9 @@ def run_redact(target_dir: str = None):
         cluster_arts = curator.get_articles_for_cluster(cluster, articles)
         
         try:
-            briefing_item = editor.write_story(cluster_arts, language=language)
+            briefing_item = editor.write_story(
+                cluster_arts, language=language, reader_profile=reader_profile
+            )
             st["briefing_item"] = briefing_item
             st["status"] = "done"
         except Exception as e:

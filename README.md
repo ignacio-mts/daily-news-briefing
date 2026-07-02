@@ -141,6 +141,12 @@ El historial se persiste en `workspace/briefing_history.jsonl` y se cachea entre
 
 `config.yaml` controla fuentes RSS/web por categoría, el modelo TTS, la voz, y el orden de categorías en el briefing.
 
+### Perfil del lector
+
+`config.yaml > project.reader_profile` describe para quién se redacta el briefing. Se inyecta en el prompt de redacción (`redact`) y en el del guión de radio (`write_script`) para calibrar qué dar por sabido y qué explicar — por ejemplo, no glosar qué es Nvidia o un LLM para un lector técnico. Editá ese texto para cambiar el nivel de detalle sin tocar código; si lo dejás vacío, se usa un default neutro ("oyente informado, sin explicar lo obvio").
+
+El saludo, la fecha y la hora del audio son deterministas: los arma el código (`_build_intro_line`) y se anteponen una sola vez al guión. El LLM tiene prohibido escribir su propio saludo, y un guardarraíl (`_strip_leading_greeting`) elimina cualquiera que emita igual, para que nunca se escuche dos veces.
+
 ### Clima
 
 El bloque de clima se incluye al inicio del PDF y del audio (justo después del saludo). Por defecto usa Buenos Aires; cambialo desde `config.yaml > weather`:

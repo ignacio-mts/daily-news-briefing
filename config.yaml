@@ -2,6 +2,16 @@ project:
   language: "Español Rioplatense"
   global_max_stories: 30 # Total stories in the briefing
   category_order: ["argentina", "world_news", "investigacion", "technology", "ciberseguridad", "science", "business", "actividades"]
+  # Perfil del lector: se inyecta en el prompt de redacción para calibrar qué
+  # dar por sabido y qué explicar. Editá esto para cambiar el tono/las asunciones.
+  reader_profile: >-
+    El lector es un ingeniero de software argentino, técnicamente sofisticado y
+    con buen dominio de tecnología, IA, finanzas y actualidad. Asumí ese nivel:
+    NO expliques ni definas empresas, personas, siglas o conceptos que una
+    persona informada del rubro ya conoce (por ejemplo qué es Nvidia, un GPU,
+    un LLM, la Reserva Federal, el FMI o el riesgo país). Nada de glosas del
+    tipo "Nvidia, la empresa que fabrica chips". Usá el espacio para el hecho
+    nuevo, el contexto no obvio y la consecuencia, no para explicar lo básico.
 
 tts:
   model: "google/gemini-3.1-flash-tts-preview"  # via OpenRouter

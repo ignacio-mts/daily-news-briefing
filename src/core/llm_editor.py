@@ -21,7 +21,12 @@ class LLMEditor:
         # GPT-4o-mini. Falls through only on rate-limit / 5xx errors.
         self._pool = build_provider_pool(temperature=0.2)
 
-    def write_story(self, articles: List[Dict[str, Any]], language: str = "English") -> BriefingItem:
+    def write_story(
+        self,
+        articles: List[Dict[str, Any]],
+        language: str = "English",
+        reader_profile: str = "",
+    ) -> BriefingItem:
         """Writes a briefing item from a list of related articles."""
         if not articles:
             raise ValueError("No articles provided to write story")
@@ -45,7 +50,7 @@ class LLMEditor:
             2. **Summary**: Detailed and comprehensive summary. Do not limit yourself to 2 paragraphs if more are needed to explain the context. Synthesize facts. Avoid "According to...", just state the facts unless attribution is critical for an opinion. Write in {language}.
             3. **Tone**: Objective, serious, informative. No "Ragebait" or emotional manipulation. Use a engaging but formal news tone.
             4. **Sources**: List the names of the sources you used.
-            """),
+            {reader_profile_block}"""),
             ("user", """Here are the source articles for this story:
 
             {context_text}
@@ -54,7 +59,19 @@ class LLMEditor:
             """)
         ])
 
-        invoke_input = {"context_text": context_text, "language": language}
+        reader_profile_block = ""
+        if reader_profile and reader_profile.strip():
+            reader_profile_block = (
+                "5. **Reader profile**: Write for this specific reader — "
+                "calibrate what to assume vs. explain accordingly:\n"
+                f"            {reader_profile.strip()}"
+            )
+
+        invoke_input = {
+            "context_text": context_text,
+            "language": language,
+            "reader_profile_block": reader_profile_block,
+        }
 
         logger.info(f"Writing story from {len(articles)} sources...")
         result = self._pool.invoke(

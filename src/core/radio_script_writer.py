@@ -1,4 +1,5 @@
 import os
+import re
 import calendar
 import logging
 from typing import Dict, List, Any
@@ -14,12 +15,13 @@ logger = logging.getLogger("news_briefing")
 _SYSTEM_PROMPT = """Sos el conductor del resumen diario de noticias. El estilo es el del Financial Times Daily Briefing: directo, denso en información, sin relleno.
 
 Reglas estrictas:
-- Empezá SIEMPRE con esta línea exacta, sin modificarla: {intro_line}
+- El saludo, la fecha y la hora se agregan automáticamente antes de tu texto. NO escribas ningún saludo ("buenos días", "buenas tardes", "buenas noches"), ni la fecha ni la hora: empezá directo por el contenido.
 - {weather_rule}
 - Al entrar en cada sección, anunciá el nombre de la categoría con una línea corta ("Argentina.", "Mundo.", "Tecnología.", "Ciencia.", "Negocios.") y nada más.
 - Antes de cada noticia, poné una línea titular oral corta que anticipe el tema — máximo ocho palabras, como si fuera el zócalo de un noticiero. Ejemplos: "Inflación de febrero." / "Milei en Madrid." / "Nvidia apuesta a la IA abierta." Esa línea va sola, seguida de una pausa implícita (punto y aparte), y después el desarrollo.
 - Justo después del titular oral y antes del desarrollo, atribuí la fuente con una frase corta que mencione los medios que reportaron la noticia. Usá fórmulas variadas para no repetir siempre la misma: "Según Infobae y Página 12,", "Reportan Clarín y La Nación,", "Lo informan TN, Ámbito y Perfil,", "De acuerdo a Reuters,". Si hay un solo medio, citalo igual ("Según Infobae,"). Si hay más de tres medios, mencioná los dos o tres más relevantes y cerrá con "entre otros". Esta atribución va integrada con la oración del desarrollo, no en una línea aparte.
 - Sin filler ("acá te contamos", "seguí con nosotros", "como siempre"): cada oración tiene que aportar información.
+- {reader_profile_rule}
 - Extensión por noticia: dos a tres oraciones que capturen el hecho central, el contexto relevante y la consecuencia. Tratá a todas las historias con la misma profundidad — si pasaron el filtro de selección, merecen el mismo espacio. Excepciones por tipo de contenido (no por importancia):
   * **Papers científicos** (de fuentes como Nature, The Lancet, NEJM, HuggingFace Papers, Nature Medicine): una sola oración con título, autor o institución principal y el aporte central. No desarrolles.
   * **Recomendaciones de actividades** (de fuentes como MalevaMag, Time Out, Indie Hoy): dos oraciones que mencionen el evento, lugar y fecha si está disponible. Sumá siempre la fuente.
@@ -107,6 +109,31 @@ def _build_intro_line(folder_name: str) -> str:
     )
 
 
+# Saludos posibles al inicio de una línea; se usan para detectar (y quitar) un
+# saludo que el LLM haya escrito por su cuenta, evitando que se duplique con la
+# intro canónica que se antepone en código.
+_GREETING_STARTS = ("buenos días", "buenos dias", "buenas tardes", "buenas noches")
+
+
+def _strip_leading_greeting(script: str) -> str:
+    """Elimina cualquier saludo/fecha inicial que el LLM haya emitido.
+
+    La intro (saludo + fecha + hora) es propiedad del código y se antepone
+    aparte. Si el modelo igual escribe un saludo, lo sacamos acá para que no
+    se escuche dos veces en el audio. Sólo removemos la primera oración cuando
+    arranca con un saludo, para no tragarnos texto real (p. ej. el clima).
+    """
+    s = script.lstrip()
+    if not s.lower().startswith(_GREETING_STARTS):
+        return s
+    # Preferí cortar en el cierre canónico de la intro ("...últimas noticias.").
+    m = re.match(r".*?últimas noticias\.\s*", s, re.IGNORECASE | re.DOTALL)
+    if not m:
+        # Fallback: cortá sólo la primera oración del saludo.
+        m = re.match(r".*?[.!?]\s+", s, re.DOTALL)
+    return s[m.end():].lstrip() if m else s
+
+
 class RadioScriptWriter:
     """
     Uses an LLM to rewrite structured briefing items into a natural,
@@ -123,6 +150,7 @@ class RadioScriptWriter:
         category_display_names: Dict[str, str] = None,
         folder_name: str = None,
         weather: WeatherForecast | None = None,
+        reader_profile: str = "",
     ) -> str:
         """
         Takes the redactions dict (category -> list of BriefingItem dicts)
@@ -136,8 +164,8 @@ class RadioScriptWriter:
         if weather is not None:
             weather_block = format_for_script(weather)
             weather_rule = (
-                "Inmediatamente después de la línea de inicio y antes de la primera sección, "
-                "agregá un bloque corto del clima en dos o tres oraciones máximo, sonando natural "
+                "Empezá directamente con un bloque corto del clima, antes de la primera sección, "
+                "en dos o tres oraciones máximo, sonando natural "
                 "(por ejemplo: 'En Buenos Aires, la jornada arranca con X grados y se espera una "
                 "máxima de Y, con cielo Z. Para los próximos días...'). Mencioná la máxima, "
                 "la mínima y la condición de hoy, y resumí brevemente qué se espera mañana y "
@@ -173,10 +201,18 @@ class RadioScriptWriter:
             ("user", _USER_TEMPLATE),
         ])
 
+        if reader_profile and reader_profile.strip():
+            reader_profile_rule = (
+                "Escribí para este oyente concreto — calibrá qué dar por sabido y qué "
+                f"explicar: {reader_profile.strip()}"
+            )
+        else:
+            reader_profile_rule = "Escribí para un oyente informado, sin explicar lo obvio."
+
         invoke_input = {
             "news_content": news_content,
-            "intro_line": intro_line,
             "weather_rule": weather_rule,
+            "reader_profile_rule": reader_profile_rule,
         }
 
         logger.info("Generating radio script with LLM...")
@@ -184,5 +220,14 @@ class RadioScriptWriter:
             lambda p: (prompt | p.llm | StrOutputParser()).invoke(invoke_input),
             error_prefix="Radio script: ",
         )
+
+        # La intro (saludo + fecha + hora) es determinística y propiedad del
+        # código: quitamos cualquier saludo que el LLM haya escrito y anteponemos
+        # la intro canónica una sola vez. Esto evita el saludo duplicado que
+        # aparecía algunos días cuando el modelo repetía la línea de inicio.
+        script = _strip_leading_greeting(script)
+        if intro_line:
+            script = f"{intro_line}\n\n{script}"
+
         logger.info(f"Radio script generated ({len(script)} chars)")
         return script
