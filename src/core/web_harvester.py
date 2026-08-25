@@ -61,20 +61,21 @@ class ArticleList(BaseModel):
     articles: List[ArticleLink] = Field(description="A list of news articles extracted from the page")
 
 def extract_news_links_with_llm(base_url: str, markdown_content: str) -> List[Dict[str, str]]:
-    """Uses an OpenRouter LLM to extract article links from the markdown with structured output."""
-    api_key = os.getenv("OPENROUTER_API_KEY")
-    if not api_key:
-        logger.error("OPENROUTER_API_KEY not set")
+    """Extract article links from homepage markdown using the configured LLM backend.
+
+    Routes through the shared ProviderPool (Bedrock or OpenRouter, per
+    LLM_BACKEND) so the web-scraping fallback uses the same models as the rest
+    of the pipeline. Returns [] on any failure — the caller treats an empty
+    result as "no links from this source" rather than a hard error.
+    """
+    from src.core.provider_pool import build_provider_pool
+
+    try:
+        pool = build_provider_pool()
+    except Exception as e:
+        logger.error(f"Could not build LLM pool for link extraction: {e}")
         return []
 
-    llm = ChatOpenAI(
-        model="qwen/qwen3-235b-a22b-2507",
-        api_key=api_key,
-        base_url="https://openrouter.ai/api/v1",
-        temperature=0.0,
-        extra_body={"provider": {"sort": "throughput", "allow_fallbacks": True}},
-    ).with_structured_output(ArticleList)
-    
     prompt = ChatPromptTemplate.from_messages([
         ("system", "You are an expert news curator. Your task is to extract links to news articles from a website's homepage markdown."),
         ("user", """
@@ -90,12 +91,15 @@ def extract_news_links_with_llm(base_url: str, markdown_content: str) -> List[Di
         {markdown_content}
         """)
     ])
-    
+
+    invoke_input = {"base_url": base_url, "markdown_content": markdown_content[:60000]}
+
     try:
-        response: ArticleList = llm.invoke(prompt.format_prompt(base_url=base_url, markdown_content=markdown_content[:60000]))
-        
-        links = [{"title": article.title, "url": article.url} for article in response.articles]
-        return links
+        response: ArticleList = pool.invoke(
+            lambda p: (prompt | p.llm.with_structured_output(ArticleList)).invoke(invoke_input),
+            error_prefix="Link extraction: ",
+        )
+        return [{"title": article.title, "url": article.url} for article in response.articles]
     except Exception as e:
         logger.error(f"Failed to extract links with LLM: {e}")
         return []
