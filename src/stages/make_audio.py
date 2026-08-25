@@ -70,8 +70,10 @@ def run_make_audio(target_dir: str = None) -> str | None:
 
     config = _load_config()
     tts_cfg = config.get("tts", {})
+    el_cfg = tts_cfg.get("elevenlabs", {})
+    backend = (os.getenv("TTS_BACKEND") or tts_cfg.get("backend") or "openrouter").strip().lower()
 
-    console.rule("[bold cyan]Step 6b: Synthesizing Audio (OpenRouter TTS)[/bold cyan]")
+    console.rule(f"[bold cyan]Step 6b: Synthesizing Audio ({backend} TTS)[/bold cyan]")
     try:
         maker = AudioMaker(
             model=tts_cfg.get("model", "google/gemini-3.1-flash-tts-preview"),
@@ -84,6 +86,10 @@ def run_make_audio(target_dir: str = None) -> str | None:
                     "El tono es cálido, claro y profesional."
                 ),
             ),
+            backend=backend,
+            elevenlabs_voice=el_cfg.get("voice_id", "4wDRKlxcHNOFO5kBvE81"),
+            elevenlabs_model=el_cfg.get("model_id", "eleven_multilingual_v2"),
+            elevenlabs_voice_settings=el_cfg.get("voice_settings"),
         )
     except Exception as e:
         console.print(f"[bold red]Failed to initialize AudioMaker: {e}[/bold red]")
