@@ -7,9 +7,10 @@ from dotenv import load_dotenv
 from rich.console import Console
 from rich.panel import Panel
 
-from src.core.llm_cluster_maker import LLMClusterMaker
+from src.core.llm_cluster_maker import LLMClusterMaker, load_all_articles
 from src.core.harvest_utils import load_config
 from src.core.llm_cluster_maker import NewsCluster
+from src.core.story_signals import SignalConfig
 
 logger = logging.getLogger("news_briefing")
 console = Console()
@@ -54,7 +55,7 @@ def run_select(target_dir: str = None):
     project_config = config.get("project", {})
     categories_config = config.get("categories", {})
     global_max_stories = project_config.get("global_max_stories", 25)
-    
+
     # Build Interests Map
     interests_map = {}
     for cat_key, cat_data in categories_config.items():
@@ -62,13 +63,28 @@ def run_select(target_dir: str = None):
         if interests:
             interests_map[cat_key] = interests
 
+    # Load raw articles to derive per-cluster provenance signals (distinct
+    # outlets, URL sections) and detect advertorial/branded content. The
+    # temp_id assignment is deterministic for a given harvest dir, so it lines
+    # up with the article_ids stored in clusters.json.
+    articles = load_all_articles(target_dir)
+    articles_by_id = {a["temp_id"]: a for a in articles}
+    signal_config = SignalConfig(config.get("selection", {}))
+
     curator = LLMClusterMaker()
-    
+
     # 3. Select Globally
     console.rule("[bold cyan]Step 3: Selecting Top Stories[/bold cyan]")
     console.print(f"Selecting top {global_max_stories} stories based on interests...")
-    
-    selected_stories = curator.select_top_stories(clusters, global_max_stories, interests_map)
+
+    selected_stories = curator.select_top_stories(
+        clusters,
+        global_max_stories,
+        interests_map,
+        articles_by_id=articles_by_id,
+        signal_config=signal_config,
+        console=console,
+    )
     console.print(f"Selected {len(selected_stories)} stories for the briefing.")
     
     # Save the intermediate state
