@@ -313,10 +313,14 @@ class ElevenLabsTTSProvider(TTSProvider):
                     logger.warning(f"ElevenLabs rate limit, retrying in {_RETRY_BASE_DELAY}s")
                     time.sleep(_RETRY_BASE_DELAY)
                     continue
-                if e.code in (401, 403):
-                    raise RuntimeError(f"ElevenLabs auth error ({e.code}): {body[:160]}")
+                # ElevenLabs returns 401 with code "quota_exceeded" when the
+                # credit balance is exhausted — classify that as a quota error
+                # (checked before the generic 401/403 auth branch) so the
+                # AudioMaker can fall back to another TTS provider.
                 if e.code == 402 or "quota" in body.lower():
                     raise QuotaExhaustedError(f"ElevenLabs quota exhausted: {body[:160]}")
+                if e.code in (401, 403):
+                    raise RuntimeError(f"ElevenLabs auth error ({e.code}): {body[:160]}")
                 raise RuntimeError(f"ElevenLabs TTS failed ({e.code}): {body[:160]}")
             except Exception as e:
                 if attempt == 0:
@@ -375,32 +379,44 @@ class AudioMaker:
     ):
         backend = (backend or os.getenv("TTS_BACKEND") or "openrouter").strip().lower()
 
+        providers: list[TTSProvider] = []
+
         if backend == "elevenlabs":
             api_key = os.getenv("ELEVENLABS_API_KEY")
             if not api_key:
                 raise ValueError("ELEVENLABS_API_KEY not set (required for TTS_BACKEND=elevenlabs)")
-            provider: TTSProvider = ElevenLabsTTSProvider(
+            providers.append(ElevenLabsTTSProvider(
                 api_key=api_key,
                 voice_id=elevenlabs_voice,
                 model_id=elevenlabs_model,
                 voice_settings=elevenlabs_voice_settings,
-            )
+            ))
+            # Resilience: if ElevenLabs runs out of credits mid-run, fall back
+            # to OpenRouter TTS so the briefing still ships with audio.
+            openrouter_key = os.getenv("OPENROUTER_API_KEY")
+            if openrouter_key:
+                try:
+                    providers.append(OpenRouterTTSProvider(
+                        model=model, voice=voice, instructions=system_instruction, api_key=openrouter_key,
+                    ))
+                except ImportError:
+                    pass
         else:
             openrouter_key = os.getenv("OPENROUTER_API_KEY")
             if not openrouter_key:
                 raise ValueError("OPENROUTER_API_KEY not set")
             try:
-                provider = OpenRouterTTSProvider(
+                providers.append(OpenRouterTTSProvider(
                     model=model,
                     voice=voice,
                     instructions=system_instruction,
                     api_key=openrouter_key,
-                )
+                ))
             except ImportError:
                 logger.error("openai package is not installed. Run: uv add openai")
                 raise
 
-        self._providers: list[TTSProvider] = [provider]
+        self._providers: list[TTSProvider] = providers
         self._providers_lock = threading.Lock()
 
     def generate_audio(self, text: str, output_path: str) -> str | None:
