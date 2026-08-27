@@ -542,7 +542,14 @@ class LLMClusterMaker:
                 lambda p: (prompt | p.llm | parser).invoke(invoke_input),
                 error_prefix="Story selection: ",
             )
-            return result.selected_stories
+            # Enforce the cap in code: some models over-select and ignore the
+            # "UP TO {max_stories}" instruction. Keep the first N (the model is
+            # asked to return them ordered by importance).
+            selected = result.selected_stories
+            if len(selected) > max_stories:
+                logger.info(f"Model returned {len(selected)} stories; capping to {max_stories}.")
+                selected = selected[:max_stories]
+            return selected
         except Exception as e:
             logger.error(f"Selection failed: {e}")
             sorted_clusters = sorted(clusters, key=lambda x: len(x.article_ids), reverse=True)
