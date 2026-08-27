@@ -14,21 +14,21 @@ project:
     nuevo, el contexto no obvio y la consecuencia, no para explicar lo básico.
 
 tts:
-  # backend: which TTS provider to use — "elevenlabs" or "openrouter".
+  # backend: which TTS provider to use — "openrouter" or "elevenlabs".
   # Can be overridden with the TTS_BACKEND env var.
-  backend: "elevenlabs"
-  # ElevenLabs settings (used when backend == elevenlabs).
+  backend: "openrouter"
+  # OpenRouter settings (used when backend == openrouter).
+  model: "google/gemini-3.1-flash-tts-preview"  # Google Gemini Flash TTS via OpenRouter
+  voice: "Aoede"  # Gemini female voice — breezy, good for fast-paced news
+  # ElevenLabs settings (kept for optional use; not active by default).
   elevenlabs:
-    voice_id: "4wDRKlxcHNOFO5kBvE81"   # "Melisa" — female, Argentine (Rioplatense), radio-news feel
+    voice_id: "nAFxIJGj7iSTeltygOfB"   # "Nieve" — female, Argentine, more radio-announcer
     model_id: "eleven_multilingual_v2"
     voice_settings:
       stability: 0.45
       similarity_boost: 0.8
       style: 0.0
       use_speaker_boost: true
-  # OpenRouter fallback settings (used when backend == openrouter).
-  model: "google/gemini-3.1-flash-tts-preview"  # via OpenRouter
-  voice: "Aoede"  # Gemini female voice — breezy, good for fast-paced news
   system_instruction: "Hablá en español rioplatense neutro, con el ritmo y la cadencia de un conductor de radio informativa de Buenos Aires. El tono es cálido, claro y profesional. Ritmo ágil y constante. Pronunciá las eses con suavidad, sin silbido ni énfasis. Sonido limpio y seco, sin eco ni reverberación."
 
 weather:

@@ -58,6 +58,14 @@ jobs:
 
       - name: Run pipeline
         env:
+          # Text stages (cluster/select/redact/write_script) run on Amazon
+          # Bedrock (Nova Pro -> Nova Lite). Requires the AWS_BEARER_TOKEN_BEDROCK
+          # repo secret. Set LLM_BACKEND=openrouter to revert to OpenRouter.
+          LLM_BACKEND: bedrock
+          BEDROCK_REGION: us-east-1
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+          # TTS uses OpenRouter (Google Gemini Flash TTS, voice Aoede).
+          TTS_BACKEND: openrouter
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GMAIL_SENDER: ${{ secrets.GMAIL_SENDER }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
