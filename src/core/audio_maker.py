@@ -171,7 +171,15 @@ class OpenRouterTTSProvider(TTSProvider):
 
     def __init__(self, model: str, voice: str, instructions: str, api_key: str):
         from openai import OpenAI
-        self._client = OpenAI(api_key=api_key, base_url="https://openrouter.ai/api/v1")
+        # Per-request timeout prevents a hung TTS request from stalling the whole
+        # audio stage indefinitely; the provider retries once and the AudioMaker
+        # can fall back. max_retries=0 so our own retry/backoff is authoritative.
+        self._client = OpenAI(
+            api_key=api_key,
+            base_url="https://openrouter.ai/api/v1",
+            timeout=120,
+            max_retries=0,
+        )
         self._model = model
         self._voice = voice
         self._instructions = instructions
