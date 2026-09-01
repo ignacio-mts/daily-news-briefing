@@ -1405,6 +1405,7 @@ dependencies = [
     { name = "soundfile" },
     { name = "tavily-python" },
     { name = "trafilatura" },
+    { name = "tzdata" },
     { name = "weasyprint" },
 ]
 
@@ -1440,6 +1441,7 @@ requires-dist = [
     { name = "soundfile", specifier = ">=0.13.1" },
     { name = "tavily-python", specifier = ">=0.7.17" },
     { name = "trafilatura", specifier = ">=2.0.0" },
+    { name = "tzdata", specifier = ">=2025.3" },
     { name = "weasyprint", specifier = ">=67.0" },
 ]
 provides-extras = ["local-embeddings"]
