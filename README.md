@@ -1,177 +1,207 @@
 # El Estado de las Cosas — News Briefing
 
-Resumen diario de noticias en PDF y audio, generado automáticamente con IA y publicado cada mañana.
+Resumen diario de noticias en **PDF + audio**, generado automáticamente con IA y
+entregado por email cada mañana. Junta ~20 fuentes (RSS + scraping), agrupa y
+selecciona lo importante, redacta resúmenes sobrios (estilo *Financial Times
+Daily Briefing*), arma un PDF, lo convierte en un guión de radio y lo locuta.
 
 - **Web:** https://ignacio-mts.github.io/estado-de-las-cosas/
-- **Cron:** 06:30 ART (09:30 UTC), todos los días
+- **Horario:** pensado para entregarse a la mañana (hora de Buenos Aires, ART / UTC-3).
+
+> El briefing está calibrado para un lector argentino: el saludo, la fecha y el
+> clima siempre se calculan en hora de Buenos Aires, sin importar dónde corra el
+> pipeline.
+
+## Características
+
+- **Fuentes configurables** por categoría (RSS con fallback a scraping web).
+- **Clustering** de noticias por similitud (embeddings locales multilingües).
+- **Deduplicación cross-day**: no repite historias de días anteriores.
+- **Selección editorial**: prioriza consenso multi-fuente, descarta advertorials
+  / branded content / notas de servicio / opinión / relleno.
+- **Redacción** con LLM y **audio (TTS)** con voz femenina.
+- **Backends de IA intercambiables** por variables de entorno:
+  - Texto (LLM): **OpenRouter** (por defecto) o **Amazon Bedrock** (Nova).
+  - Voz (TTS): **OpenRouter** (Gemini TTS, por defecto) o **ElevenLabs**.
+- **Autohospedable con Docker** (ideal para un NAS) o vía GitHub Actions.
 
 ## Pipeline
 
 ```mermaid
 flowchart TD
-    CRON["⏰ Cron — 06:30 ART"]:::trigger --> HARVEST
-
-    HARVEST["1 · harvest<br/>RSS + web scraping — ~20 fuentes"]
-    CLUSTER["2 · cluster<br/>Agrupa noticias similares<br/>local embeddings / LLM"]
-    SELECT["3 · select<br/>Elige las mejores historias — Gemini LLM"]
-    REDACT["4 · redact<br/>Redacta resúmenes — Gemini LLM"]
-    WEATHER["4.5 · fetch_weather<br/>Pronóstico del día y próximos días<br/>Open-Meteo (sin API key)"]
-
-    PUBLISH["5a · publish<br/>Genera PDF — WeasyPrint"]
-    WRITE_SCRIPT["5b · write_script<br/>Escribe radio script — Gemini LLM"]
-    MAKE_AUDIO["6 · make_audio<br/>Síntesis de voz — Gemini TTS"]
-
-    PAYLOAD(["📦 payload<br/>PDF + MP3"]):::payload
-
+    CRON["⏰ Trigger diario"]:::trigger --> HARVEST
+    HARVEST["1 · harvest<br/>RSS + scraping — ~20 fuentes"]
+    CLUSTER["2 · cluster<br/>Agrupa noticias similares<br/>(embeddings locales)"]
+    DEDUP["2.5 · dedup<br/>Filtra repetidas vs historial"]
+    SELECT["3 · select<br/>Elige las mejores historias (LLM)"]
+    REDACT["4 · redact<br/>Redacta resúmenes (LLM)"]
+    WEATHER["4.5 · fetch_weather<br/>Open-Meteo (sin API key)"]
+    PUBLISH["5a · publish<br/>Genera PDF (WeasyPrint)"]
+    WRITE_SCRIPT["5b · write_script<br/>Guión de radio (LLM)"]
+    MAKE_AUDIO["6 · make_audio<br/>Síntesis de voz (TTS)"]
+    PAYLOAD(["📦 PDF + MP3"]):::payload
     EMAIL["email_deliver<br/>Gmail SMTP"]:::delivery
-    WEB["publish_web<br/>GitHub Pages"]:::delivery
-    TWITTER["twitter<br/>próximamente..."]:::future
-
-    DEDUP["2.5 · dedup<br/>Filtra noticias repetidas<br/>embedding similarity vs historial"]
 
     HARVEST --> CLUSTER --> DEDUP --> SELECT --> REDACT --> WEATHER
     WEATHER --> PUBLISH & WRITE_SCRIPT
     WRITE_SCRIPT --> MAKE_AUDIO
     PUBLISH --> PAYLOAD
     MAKE_AUDIO --> PAYLOAD
-    PAYLOAD --> EMAIL & WEB & TWITTER
+    PAYLOAD --> EMAIL
 
     classDef trigger fill:#f5f0e8,stroke:#999
-    classDef parallel fill:#dbeafe,stroke:#3b82f6,stroke-width:1.5px
-    classDef sequential fill:#fff,stroke:#555
     classDef payload fill:#fef9c3,stroke:#ca8a04,stroke-width:1.5px
     classDef delivery fill:#dcfce7,stroke:#16a34a,stroke-width:1.5px
-    classDef future fill:#f4f4f5,stroke:#a1a1aa,stroke-dasharray:5 5
-
-    class PUBLISH,WRITE_SCRIPT parallel
-    class HARVEST,CLUSTER,DEDUP,SELECT,REDACT,WEATHER,MAKE_AUDIO sequential
 ```
 
-Los nodos azules (5a y 5b) corren en paralelo. Los nodos verdes (delivery) también corren en paralelo a partir del payload.
+## Variables de entorno (claves)
 
-## Setup
+Copiá `.env.example` a `.env` y completá. El **setup mínimo** (todo por
+OpenRouter) sólo necesita `OPENROUTER_API_KEY` + las tres de Gmail.
+
+| Variable | ¿Requerida? | Para qué | Dónde obtenerla |
+|---|---|---|---|
+| `OPENROUTER_API_KEY` | Sí (setup por defecto) | LLM de texto y/o TTS vía OpenRouter | https://openrouter.ai/keys |
+| `GMAIL_SENDER` | Sí | Casilla Gmail remitente | Tu dirección de Gmail |
+| `GMAIL_APP_PASSWORD` | Sí | App password de Gmail (requiere 2FA) | Google Account → Seguridad → Contraseñas de aplicaciones |
+| `GMAIL_RECIPIENT` | Sí | Destinatario del briefing | — |
+| `LLM_BACKEND` | No | `openrouter` (default) o `bedrock` | — |
+| `AWS_BEARER_TOKEN_BEDROCK` | Sólo si `LLM_BACKEND=bedrock` | API key de Amazon Bedrock (Nova) | AWS Console → Bedrock → API keys |
+| `BEDROCK_REGION` | No | Región de Bedrock (default `us-east-1`) | — |
+| `BEDROCK_MODELS` | No | Override de la cadena de modelos (coma-separado) | — |
+| `TTS_BACKEND` | No | `openrouter` (default) o `elevenlabs` | — |
+| `ELEVENLABS_API_KEY` | Sólo si `TTS_BACKEND=elevenlabs` | API key de ElevenLabs | https://elevenlabs.io → Profile → API key |
+| `PAGES_PAT` | No | Publicar a GitHub Pages (hoy deshabilitado) | GitHub → Fine-grained PAT |
+| `LANGCHAIN_TRACING_V2` | No | Dejar en `false` | — |
+
+> **Nunca** commitees el `.env` (está en `.gitignore`). En Docker las claves se
+> inyectan en runtime vía `env_file`, no se hornean en la imagen.
+
+### Elegir backends
+
+- **Todo OpenRouter (más simple):** no seteés `LLM_BACKEND` ni `TTS_BACKEND`.
+  Sólo `OPENROUTER_API_KEY` + Gmail.
+- **Texto con más calidad (Bedrock/Nova):** `LLM_BACKEND=bedrock` +
+  `AWS_BEARER_TOKEN_BEDROCK` (+ `BEDROCK_REGION`). El TTS puede seguir en
+  OpenRouter.
+- **Voz con ElevenLabs:** `TTS_BACKEND=elevenlabs` + `ELEVENLABS_API_KEY`
+  (la voz se configura en `config.yaml > tts.elevenlabs`).
+
+## Autohospedaje con Docker (recomendado para NAS)
+
+Es la forma más confiable de tener el briefing a horario (sin depender del
+scheduler de GitHub Actions) y sin costo de nube.
+
+**Requisitos:** Docker + Docker Compose. Arquitectura `amd64` recomendada
+(la mayoría de los NAS x86, ej. Synology/QNAP con Intel). Reservá ~2–3 GB de RAM
+para la corrida (embeddings + Chromium).
+
+```bash
+git clone https://github.com/ignacio-mts/news-briefing.git
+cd news-briefing
+cp .env.example .env        # completá tus claves
+docker compose up -d --build
+```
+
+El contenedor queda levantado y corre el pipeline **una vez por día** a la hora
+`RUN_AT_UTC` (por defecto `09:30` UTC = `06:30` en Buenos Aires). Los PDFs/MP3
+generados y el historial de dedup persisten en `./workspace` del host.
+
+- **Cambiar el horario:** editá `RUN_AT_UTC` (formato `HH:MM`, en UTC) en
+  `docker-compose.yml`.
+- **Correr una sola vez ahora** (por ejemplo para probar, o si preferís usar el
+  scheduler del NAS): `docker compose run --rm -e RUN_ONCE=true news-briefing`.
+- **Ver logs:** `docker compose logs -f`.
+
+### En Synology / QNAP
+
+1. Instalá **Container Manager** (Synology) o **Container Station** (QNAP).
+2. Cloná/subí el repo al NAS y creá el `.env` con tus claves.
+3. Desde el NAS: `docker compose up -d --build` (o importá el `docker-compose.yml`
+   desde la UI). Dejá el contenedor con `restart: unless-stopped` (ya viene así).
+4. Alternativa sin Compose: programá una tarea diaria en el **Task Scheduler**
+   del NAS que ejecute `docker compose run --rm -e RUN_ONCE=true news-briefing`.
+
+## Ejecución local (sin Docker)
+
+Requiere [uv](https://docs.astral.sh/uv/) y `ffmpeg` + libs de Pango instaladas.
 
 ```bash
 uv sync --extra local-embeddings
+uv run playwright install chromium
+cp .env.example .env        # completá tus claves
+uv run python getnews.py
 ```
 
-Requiere `ffmpeg` instalado en el sistema.
-
-## Variables de entorno
-
-Crear un archivo `.env` en la raíz:
-
-```env
-GOOGLE_API_KEY=...        # Gemini API (LLM + TTS)
-OPENAI_API_KEY=...        # OpenAI API — fallback automático si Gemini falla
-GMAIL_SENDER=...          # Dirección Gmail remitente
-GMAIL_APP_PASSWORD=...    # App password de Gmail
-GMAIL_RECIPIENT=...       # Destinatario del email
-PAGES_PAT=...             # GitHub PAT con acceso a estado-de-las-cosas
-```
-
-## Agregar un nuevo stage con LLM
-
-Todos los stages que usan LLM deben pasar por `ProviderPool` para tener fallback automático a OpenAI cuando Gemini alcanza su límite de RPM o su cuota diaria.
-
-```python
-from src.core.provider_pool import build_provider_pool
-
-class MiNuevoStage:
-    def __init__(self):
-        # Gemini como primario, OpenAI como fallback automático
-        self._pool = build_provider_pool(gemini_model="gemini-flash-latest")
-
-    def run(self, data):
-        prompt = ChatPromptTemplate.from_messages([...])
-        parser = PydanticOutputParser(pydantic_object=MiModelo)
-        invoke_input = {...}
-
-        return self._pool.invoke(
-            lambda p: (prompt | p.llm | parser).invoke(invoke_input),
-            error_prefix="Mi stage: ",
-        )
-```
-
-El pool maneja automáticamente:
-- **Rotación instantánea**: al primer error 429 o `RESOURCE_EXHAUSTED`, pasa al siguiente provider sin reintentar.
-- **Recuperación RPM**: si todos los providers están agotados, espera 60 segundos (contados desde la *última* falla) y reintenta la rotación completa.
-- **Falla definitiva**: si todos los providers siguen fallando después de N ciclos de recuperación (N = cantidad de providers), lanza excepción → se envía email de notificación de fallo.
-- **Thread-safe**: funciona correctamente con múltiples workers en paralelo.
-
-## Uso
-
-### Pipeline completo
+Reanudar desde un directorio ya harvesteado (saltea el harvest):
 
 ```bash
-uv run getnews.py
-```
-
-### Reanudar desde un directorio existente (saltea harvest)
-
-```bash
-uv run getnews.py --dir workspace/raw_news/20260317-093446
+uv run python getnews.py --dir workspace/raw_news/AAAAMMDD-HHMMSS
 ```
 
 ### Stages individuales
 
-Cada stage es un módulo ejecutable independiente que por defecto toma el último directorio de `workspace/raw_news/`:
+Cada stage es un módulo ejecutable que por defecto toma el último directorio de
+`workspace/raw_news/`:
 
 ```bash
 uv run -m src.stages.harvest
 uv run -m src.stages.cluster
-uv run -m src.stages.dedup           # filtra duplicados vs historial
+uv run -m src.stages.dedup
 uv run -m src.stages.select_stories
 uv run -m src.stages.redact
-uv run -m src.stages.fetch_weather   # pronóstico Open-Meteo (no requiere API key)
-uv run -m src.stages.publish         # genera PDF
-uv run -m src.stages.write_script    # genera radio_script.txt
-uv run -m src.stages.make_audio      # genera MP3 (requiere radio_script.txt)
+uv run -m src.stages.fetch_weather
+uv run -m src.stages.publish        # PDF
+uv run -m src.stages.write_script
+uv run -m src.stages.make_audio     # MP3
 uv run -m src.stages.email_deliver
-uv run -m src.stages.publish_web
 ```
+
+## GitHub Actions (opcional)
+
+El repo incluye `.github/workflows/news-briefing.yml`. El **cron diario está
+desactivado** (comentado) para evitar un email duplicado cuando el briefing ya
+corre en el contenedor autohospedado; queda sólo el `workflow_dispatch` manual.
+Cargá las claves como *repository secrets*. Si preferís correrlo desde GitHub en
+vez del NAS, reactivá el bloque `schedule` en el workflow — pero recordá que los
+triggers `schedule` de GitHub pueden **atrasarse varias horas** bajo carga, así
+que para horario exacto conviene el Docker autohospedado.
+
+## Configuración (`config.yaml`)
+
+- **Fuentes** por categoría (`categories.*.feeds`) y **orden** de categorías
+  (`project.category_order`).
+- **Perfil del lector** (`project.reader_profile`): se inyecta en los prompts de
+  redacción y guión para calibrar qué explicar y qué dar por sabido.
+- **Clima** (`weather`): ubicación/coordenadas (default Buenos Aires; fuente
+  [Open-Meteo](https://open-meteo.com/), sin API key).
+- **TTS** (`tts`): `backend`, voz/modelo de OpenRouter y de ElevenLabs.
 
 ## Deduplicación cross-day
 
-El stage `dedup` compara los clusters de hoy contra un historial de briefings anteriores usando cosine similarity de embeddings (`paraphrase-multilingual-MiniLM-L12-v2`). Los clusters con similarity >= 0.85 contra cualquier story publicada en los últimos 14 días se eliminan antes de la selección.
-
-El historial se persiste en `workspace/briefing_history.jsonl` y se cachea entre corridas de GitHub Actions via `actions/cache`. Si el cache se pierde (primer run, evicción), el pipeline corre sin dedup y regenera el historial.
-
-## Configuración
-
-`config.yaml` controla fuentes RSS/web por categoría, el modelo TTS, la voz, y el orden de categorías en el briefing.
-
-### Perfil del lector
-
-`config.yaml > project.reader_profile` describe para quién se redacta el briefing. Se inyecta en el prompt de redacción (`redact`) y en el del guión de radio (`write_script`) para calibrar qué dar por sabido y qué explicar — por ejemplo, no glosar qué es Nvidia o un LLM para un lector técnico. Editá ese texto para cambiar el nivel de detalle sin tocar código; si lo dejás vacío, se usa un default neutro ("oyente informado, sin explicar lo obvio").
-
-El saludo, la fecha y la hora del audio son deterministas: los arma el código (`_build_intro_line`) y se anteponen una sola vez al guión. El LLM tiene prohibido escribir su propio saludo, y un guardarraíl (`_strip_leading_greeting`) elimina cualquiera que emita igual, para que nunca se escuche dos veces.
-
-### Clima
-
-El bloque de clima se incluye al inicio del PDF y del audio (justo después del saludo). Por defecto usa Buenos Aires; cambialo desde `config.yaml > weather`:
-
-```yaml
-weather:
-  location_name: "Buenos Aires"
-  latitude: -34.6037
-  longitude: -58.3816
-  timezone: "America/Argentina/Buenos_Aires"
-  forecast_days: 4   # hoy + 3 días siguientes
-```
-
-La fuente es [Open-Meteo](https://open-meteo.com/): gratis, sin API key, unidades métricas (°C, mm, km/h). Si la API falla, el briefing se genera sin clima — no rompe el pipeline.
+El stage `dedup` compara los clusters de hoy contra el historial
+(`workspace/briefing_history.jsonl`) por similitud de embeddings y descarta lo ya
+publicado en días recientes. Con Docker, ese archivo persiste en el volumen
+`./workspace`, así que la dedup funciona entre corridas.
 
 ## Estructura de archivos generados
 
-Cada run genera un directorio `workspace/raw_news/{timestamp}/` con:
+Cada corrida crea `workspace/raw_news/{timestamp}/` con:
 
 ```
 clusters.json
 selections.json
 redactions.json
-weather.json            # pronóstico del día (opcional, si Open-Meteo respondió)
+weather.json               # opcional (si Open-Meteo respondió)
 radio_script.txt
 briefing_{timestamp}.pdf
 briefing_audio_{timestamp}.mp3
 ```
+
+## Contribuir
+
+Issues y PRs son bienvenidos. Para desarrollo, seguí "Ejecución local".
+
+## Licencia
+
+_Pendiente de definir._ (Sugerencia: MIT para uso/rehosteo libre.)

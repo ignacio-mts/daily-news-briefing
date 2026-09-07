@@ -1,13 +1,14 @@
 name: News Briefing
 
 on:
-  schedule:
-    # 08:07 UTC = 05:07 Buenos Aires time (ART = UTC-3). Deliberately an odd
-    # minute, away from the :00/:30 marks where GitHub's scheduled-workflow
-    # queue is busiest and cron triggers get delayed by hours. Running an hour
-    # earlier also leaves margin so the briefing still lands in the morning
-    # even if GitHub adds its usual best-effort lag.
-    - cron: '7 8 * * *'
+  # Scheduled runs are DISABLED: the daily briefing now runs from the
+  # self-hosted Docker container (see docker-compose.yml / Dockerfile), which
+  # fires at 09:30 UTC = 06:30 Buenos Aires. Keeping the GitHub Actions cron
+  # enabled here would deliver a duplicate email every morning. Re-enable the
+  # `schedule` block below only if you stop self-hosting.
+  #
+  # schedule:
+  #   - cron: '30 9 * * *'   # 09:30 UTC = 06:30 Buenos Aires (ART = UTC-3)
   workflow_dispatch:        # Manual trigger from GitHub Actions tab
 
 jobs:

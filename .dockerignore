@@ -1,0 +1,25 @@
+# Keep the build context small and never ship secrets or local state.
+.git
+.gitignore
+.venv
+workspace/
+**/__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Secrets (provided at runtime via env_file / environment, never baked in)
+.env
+.env.*
+!.env.example
+
+# Local outputs / editor cruft
+nanobanana-output/
+.claude/
+.DS_Store
+pipeline.png
+*.mp3
+*.wav
+*.pdf
