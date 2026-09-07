@@ -159,11 +159,13 @@ uv run -m src.stages.email_deliver
 
 ## GitHub Actions (opcional)
 
-El repo incluye `.github/workflows/news-briefing.yml` (cron diario +
-`workflow_dispatch` manual). Cargá las claves como *repository secrets*.
-Ojo: los triggers `schedule` de GitHub pueden **atrasarse varias horas** bajo
-carga; si te importa el horario exacto, preferí el autohospedaje con Docker o
-disparar el workflow vía `workflow_dispatch` desde un cron externo confiable.
+El repo incluye `.github/workflows/news-briefing.yml`. El **cron diario está
+desactivado** (comentado) para evitar un email duplicado cuando el briefing ya
+corre en el contenedor autohospedado; queda sólo el `workflow_dispatch` manual.
+Cargá las claves como *repository secrets*. Si preferís correrlo desde GitHub en
+vez del NAS, reactivá el bloque `schedule` en el workflow — pero recordá que los
+triggers `schedule` de GitHub pueden **atrasarse varias horas** bajo carga, así
+que para horario exacto conviene el Docker autohospedado.
 
 ## Configuración (`config.yaml`)
 
