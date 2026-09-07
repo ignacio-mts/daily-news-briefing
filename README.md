@@ -122,6 +122,37 @@ generados y el historial de dedup persisten en `./workspace` del host.
 4. Alternativa sin Compose: programá una tarea diaria en el **Task Scheduler**
    del NAS que ejecute `docker compose run --rm -e RUN_ONCE=true news-briefing`.
 
+## Sin servidor propio: Cursor Scheduled Agent
+
+Si no querés mantener un NAS ni GitHub Actions, podés correr el briefing todos
+los días en la infraestructura de Cursor con una **Automation** (Cloud Agent
+programado). Usa este mismo repo: el `.cursor/environment.json` instala las
+dependencias y los **Secrets** se inyectan como variables de entorno.
+
+Pasos (una sola vez, desde tu cuenta de Cursor):
+
+1. Cargá las claves en **Secrets** (tipo *Runtime Secret*): `AWS_BEARER_TOKEN_BEDROCK`,
+   `OPENROUTER_API_KEY`, `GMAIL_SENDER`, `GMAIL_APP_PASSWORD`, `GMAIL_RECIPIENT`.
+   (Los no-secretos `LLM_BACKEND`/`BEDROCK_REGION`/`TTS_BACKEND` ya los fija el
+   script runner, no hace falta cargarlos.)
+2. Entrá a `cursor.com/automations` → **New automation**.
+3. Trigger **Scheduled** → cron `30 9 * * *` (09:30 UTC = 06:30 AR).
+   Verificá en la UI la zona horaria del cron; si no es UTC, ajustá la hora.
+4. Adjuntá **este repositorio** (por defecto las automations no traen repo).
+5. Prompt (deterministico):
+   > Ejecutá `bash scripts/run_briefing.sh` y nada más. No modifiques código ni
+   > archivos. Cuando termine, reportá el código de salida.
+6. Guardá y activá.
+
+`scripts/run_briefing.sh` fija los backends de producción (Bedrock + OpenRouter
+TTS) y corre el pipeline una vez. Sirve igual para el Task Scheduler de un NAS o
+cualquier cron de host.
+
+> Consideraciones: el trigger puede arrancar con **algo de retraso** (nunca
+> antes de la hora). Cada corrida **consume tokens de Cloud Agent** (facturado
+> al creador o al equipo según la visibilidad). Es agéntico, no un `cron` puro,
+> por eso el prompt le pide correr sólo el script.
+
 ## Ejecución local (sin Docker)
 
 Requiere [uv](https://docs.astral.sh/uv/) y `ffmpeg` + libs de Pango instaladas.

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+#
+# One-shot runner for the daily news briefing.
+#
+# Intended for a Cursor scheduled Automation (or any host/cron scheduler): it
+# selects the production backends and runs the pipeline exactly once, then exits
+# with the pipeline's status code.
+#
+# API keys and email credentials are read from the environment. On a Cursor
+# Cloud Agent these come from Secrets (injected as env vars); locally a .env
+# file also works (load_dotenv does not override real env vars).
+#
+# Required secrets/env vars:
+#   AWS_BEARER_TOKEN_BEDROCK   (text stages -> Amazon Bedrock / Nova)
+#   OPENROUTER_API_KEY         (TTS voice -> OpenRouter / Gemini Aoede)
+#   GMAIL_SENDER, GMAIL_APP_PASSWORD, GMAIL_RECIPIENT   (email delivery)
+#
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+# uv may live in ~/.local/bin right after the environment install step, before a
+# fresh shell has picked it up on PATH.
+export PATH="$HOME/.local/bin:$PATH"
+
+# Non-secret backend selection. Override by exporting these before calling.
+export LLM_BACKEND="${LLM_BACKEND:-bedrock}"
+export BEDROCK_REGION="${BEDROCK_REGION:-us-east-1}"
+export TTS_BACKEND="${TTS_BACKEND:-openrouter}"
+
+echo "[run_briefing] $(date -u +%FT%TZ) starting (LLM=${LLM_BACKEND}, TTS=${TTS_BACKEND})"
+uv run python getnews.py
