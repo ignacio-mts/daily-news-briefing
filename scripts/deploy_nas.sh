@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+#
+# Deploy / update the news-briefing container on this host (e.g. a NAS).
+#
+# Run this ON the NAS, from the repo root, after cloning once:
+#     git clone -b main https://github.com/ignacio-mts/news-briefing.git
+#     cd news-briefing
+#     cp .env.example .env      # fill in your keys (see below)
+#     ./scripts/deploy_nas.sh            # build + start (daily at 06:30 AR)
+#     ./scripts/deploy_nas.sh --test     # same, then run one briefing now
+#
+# Required in .env (see .env.example):
+#   AWS_BEARER_TOKEN_BEDROCK, OPENROUTER_API_KEY,
+#   GMAIL_SENDER, GMAIL_APP_PASSWORD, GMAIL_RECIPIENT
+# (LLM_BACKEND / BEDROCK_REGION / TTS_BACKEND already default correctly.)
+#
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+RUN_TEST=false
+[ "${1:-}" = "--test" ] && RUN_TEST=true
+
+# docker compose v2 (plugin) or legacy docker-compose.
+if docker compose version >/dev/null 2>&1; then
+  COMPOSE="docker compose"
+elif command -v docker-compose >/dev/null 2>&1; then
+  COMPOSE="docker-compose"
+else
+  echo "ERROR: Docker Compose not found. Install Docker + Compose on the NAS first." >&2
+  exit 1
+fi
+
+if [ ! -f .env ]; then
+  echo "ERROR: .env not found in $(pwd)." >&2
+  echo "Create it first:  cp .env.example .env  then add your keys." >&2
+  exit 1
+fi
+
+echo "[deploy] updating to latest main (if this is a git checkout)..."
+git pull --ff-only origin main 2>/dev/null || echo "[deploy] skip pull (not a git checkout or offline)."
+
+echo "[deploy] building image and starting container (scheduled daily at 06:30 AR)..."
+$COMPOSE up -d --build
+
+if [ "$RUN_TEST" = true ]; then
+  echo "[deploy] running one briefing now (RUN_ONCE) — this can take 15-25 min..."
+  $COMPOSE run --rm -e RUN_ONCE=true news-briefing
+fi
+
+echo "[deploy] done."
+echo "[deploy] check the schedule / logs with:  $COMPOSE logs -f"
