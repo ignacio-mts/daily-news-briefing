@@ -81,9 +81,16 @@ def _build_intro_line(folder_name: str) -> str:
     hour   = int(folder_name[9:11])
     minute = int(folder_name[11:13])
 
-    if 6 <= hour < 12:
+    # This is a morning briefing: the GitHub cron generates it at ~05:07 ART
+    # (08:07 UTC), and it's meant to be read first thing in the day. The
+    # greeting is derived from the briefing's own ART timestamp (the folder
+    # name is always stamped in America/Argentina/Buenos_Aires by harvest), so
+    # it does NOT depend on wherever the pipeline happens to run. Treat the
+    # whole pre-noon window (incl. the early-morning generation hour) as
+    # "Buenos días" so a 05:xx run never greets with "Buenas noches".
+    if hour < 12:
         saludo = "Buenos días"
-    elif 12 <= hour < 20:
+    elif hour < 20:
         saludo = "Buenas tardes"
     else:
         saludo = "Buenas noches"

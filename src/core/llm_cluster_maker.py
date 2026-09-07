@@ -279,8 +279,12 @@ class LLMClusterMaker:
                 # 1. Embeddings Generation
                 texts_to_embed = []
                 for a in cat_articles:
-                    # Combine title and a bit of the summary for the embedding text
-                    text = f"{a.get('title', '')}. {a.get('summary', '')[:200]}"
+                    # Combine title (weighted by repetition) with more of the
+                    # summary so the same event reported by different outlets
+                    # embeds close together and clusters into ONE group instead
+                    # of fragmenting into many single-source clusters.
+                    title = a.get("title", "")
+                    text = f"{title}. {title}. {a.get('summary', '')[:400]}"
                     texts_to_embed.append(text)
 
                 if console:
@@ -292,13 +296,16 @@ class LLMClusterMaker:
                 # 2. Mathematical Clustering
                 if console:
                     with console.status(f"[bold green]  🧮 Running Agglomerative Clustering...[/bold green]"):
-                        # Use cosine distance. Distance threshold of 0.3 means similarity > 0.7 are grouped.
-                        # Tweak `distance_threshold` to make clusters tighter (lower number) or looser (higher number)
+                        # Cosine distance threshold of 0.40 groups articles with
+                        # similarity > 0.60. Raised from 0.30 to merge the same
+                        # event across outlets (less fragmentation / fewer
+                        # near-duplicate single-source clusters). Lower it for
+                        # tighter clusters, raise it for looser grouping.
                         clustering = AgglomerativeClustering(
                             n_clusters=None,
                             metric="cosine",
                             linkage="average",
-                            distance_threshold=0.30
+                            distance_threshold=0.40
                         )
                         labels = clustering.fit_predict(np.array(embeddings))
                 else:
@@ -306,7 +313,7 @@ class LLMClusterMaker:
                         n_clusters=None,
                         metric="cosine",
                         linkage="average",
-                        distance_threshold=0.30
+                        distance_threshold=0.40
                     )
                     labels = clustering.fit_predict(np.array(embeddings))
 
@@ -429,15 +436,61 @@ class LLMClusterMaker:
             
         return all_clusters
 
-    def select_top_stories(self, clusters: List[NewsCluster], max_stories: int = 25, interests_map: Dict[str, str] = {}) -> List[SelectedStory]:
-        """Selects the top N most important stories from the clusters, based on interests."""
+    def select_top_stories(
+        self,
+        clusters: List[NewsCluster],
+        max_stories: int = 25,
+        interests_map: Dict[str, str] = {},
+        articles_by_id: Optional[Dict[int, Dict[str, Any]]] = None,
+        signal_config=None,
+        drop_advertorials: bool = True,
+        console: Optional["RichConsole"] = None,
+    ) -> List[SelectedStory]:
+        """Selects the top N most important stories from the clusters, based on interests.
+
+        When `articles_by_id` is provided, each cluster is enriched with
+        provenance signals (distinct outlets, URL sections) and advertorial
+        detection. Advertorial/branded/product-PR clusters are hard-dropped
+        before the LLM ever sees them (when `drop_advertorials`), and the
+        remaining clusters are annotated with how many independent outlets
+        cover them so the model can prefer real, corroborated stories and skip
+        near-duplicate events.
+        """
         if not clusters:
             return []
-        
+
+        from src.core.story_signals import SignalConfig, cluster_signals
+
+        cfg = signal_config or SignalConfig()
+        by_id = articles_by_id or {}
+
         clusters_input = []
+        dropped = 0
         for c in clusters:
-            clusters_input.append(f"ClusterID: {c.id}\\nTopic: {c.topic_summary}\\nArticle Count: {len(c.article_ids)}")
-            
+            if by_id:
+                sig = cluster_signals(c.article_ids, by_id, cfg)
+                if drop_advertorials and sig["advertorial"]:
+                    dropped += 1
+                    logger.info(f"Dropping advertorial cluster {c.id} ({sig['advertorial_reason']}): {c.topic_summary[:70]}")
+                    if console:
+                        console.print(f"  [yellow]✕ advertorial dropped[/yellow] [dim]({sig['advertorial_reason']}): {c.topic_summary[:70]}[/dim]")
+                    continue
+                outlets = sig["sources"] or ["desconocido"]
+                outlets_str = ", ".join(outlets[:6]) + (" …" if len(outlets) > 6 else "")
+                sections_str = ", ".join(sig["sections"][:4]) if sig["sections"] else "—"
+                clusters_input.append(
+                    f"ClusterID: {c.id} | Outlets({sig['source_count']}): {outlets_str} "
+                    f"| Sections: {sections_str} | Topic: {c.topic_summary}"
+                )
+            else:
+                clusters_input.append(
+                    f"ClusterID: {c.id} | Outlets(?): ? | Topic: {c.topic_summary} "
+                    f"(articles: {len(c.article_ids)})"
+                )
+
+        if console and dropped:
+            console.print(f"  [yellow]Dropped {dropped} advertorial/branded cluster(s) before selection.[/yellow]")
+
         clusters_text = "\\n".join(clusters_input)
         interests_json = json.dumps(interests_map, indent=2, ensure_ascii=False)
         
@@ -448,7 +501,7 @@ class LLMClusterMaker:
                        "Your reader is an informed adult in Argentina who wants to understand what genuinely matters in the world and in their country. "
                        "They value substance, consequence and analysis. They want FACTS, not opinions. They have ZERO interest in service/utility journalism, "
                        "opinion/editorial content, filler or clickbait. Be a strict, discerning editor: relevance and impact for THIS reader come first."),
-            ("user", """Here is a list of news clusters (stories).
+            ("user", """Here is a list of news clusters (stories). Each line shows the ClusterID, how many distinct outlets cover it (Outlets(N) with their names), the URL sections, and a Topic summary.
 
             Task:
             1. Select UP TO {max_stories} stories total from the provided list. {max_stories} is a MAXIMUM, not a quota: only include a story if it is genuinely important and relevant for the reader. It is better to return fewer high-quality stories than to pad the briefing with weak ones. If fewer than {max_stories} stories are worthy, return only the worthy ones.
@@ -457,6 +510,9 @@ class LLMClusterMaker:
             {interests_json}
 
             Editorial criteria — judge every story by these:
+            - **Multi-source consensus is the strongest importance signal**: a real, important event is independently reported by SEVERAL distinct outlets (high Outlets(N)). Treat single-outlet items (Outlets(1)) with strong skepticism — they are far more likely to be advertorials, PR, niche or filler. A single-outlet story must clear a high bar (genuinely major and hard news) to be selected.
+            - **REJECT advertorial / branded / PR content**: discard product launches and commercial announcements dressed as news ("empresa X lanzó/presentó el nuevo modelo Y"), car/gadget test-drives and reviews, price guides and "cuánto cuesta/sale" service pieces, branded content, publinotas and sponsored posts. Section hints like `autos`, `branded-content`, `publinota`, `moda`, `lifestyle`, `promociones` are red flags.
+            - **NO duplicate events**: if several clusters clearly cover the SAME underlying event, select only ONE — the best-sourced one (highest Outlets(N)) — and skip the rest. Do not fill the briefing with variations of the same story.
             - **Facts, not opinion (applies to ALL categories)**: Select reporting on events and facts. REJECT opinion pieces, editorials, op-eds, columns, analysis whose value is the author's viewpoint, hot-takes and commentary. Report what happened, not what someone thinks about it.
             - **Sports — only exceptional events (ALL categories)**: Include sports ONLY for truly exceptional events: World Cups, Copa Libertadores, finals and key results of national teams or top clubs in major international competitions, Grand Slam results, Olympics, world championships. REJECT local-league matches, minor leagues, routine fixtures and match chronicles without wider significance.
             - **Impact & relevance**: Prefer stories with real significance and consequences for the reader. A story's importance is about WHAT happened and WHY it matters, not raw article count.
@@ -486,7 +542,14 @@ class LLMClusterMaker:
                 lambda p: (prompt | p.llm | parser).invoke(invoke_input),
                 error_prefix="Story selection: ",
             )
-            return result.selected_stories
+            # Enforce the cap in code: some models over-select and ignore the
+            # "UP TO {max_stories}" instruction. Keep the first N (the model is
+            # asked to return them ordered by importance).
+            selected = result.selected_stories
+            if len(selected) > max_stories:
+                logger.info(f"Model returned {len(selected)} stories; capping to {max_stories}.")
+                selected = selected[:max_stories]
+            return selected
         except Exception as e:
             logger.error(f"Selection failed: {e}")
             sorted_clusters = sorted(clusters, key=lambda x: len(x.article_ids), reverse=True)

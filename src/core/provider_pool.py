@@ -105,6 +105,7 @@ def is_rate_limit_error(e: Exception) -> bool:
         or "RATE_LIMIT" in s
         or "503" in s
         or "UNAVAILABLE" in s
+        or "THROTTL" in s  # Bedrock ThrottlingException
     )
 
 
@@ -249,13 +250,71 @@ DEFAULT_OPENROUTER_CHAIN: List[str] = [
 ]
 
 
+# Default Bedrock chain (via the native Converse API using a Bedrock API key as
+# bearer token). Amazon Nova Pro is the quality primary; Nova Lite the cheaper
+# fallback used on throttling. Both return clean text (no inline reasoning), so
+# they work directly with PydanticOutputParser and with_structured_output.
+# Claude is not usable on this account (marked legacy / EOL); gpt-oss on the
+# OpenAI-compatible endpoint leaks <reasoning> into content and is avoided.
+DEFAULT_BEDROCK_CHAIN: List[str] = [
+    "us.amazon.nova-pro-v1:0",   # quality primary
+    "us.amazon.nova-lite-v1:0",  # cheaper fallback on throttling
+]
+
+
+def _build_bedrock_pool(
+    models: Optional[List[str]],
+    temperature: float,
+    max_tokens: int,
+) -> ProviderPool:
+    """Build a ProviderPool backed by Amazon Bedrock (Converse API).
+
+    Auth uses the Bedrock API key exposed as the AWS_BEARER_TOKEN_BEDROCK
+    environment variable, which botocore/langchain-aws pick up automatically.
+    Region comes from BEDROCK_REGION (default us-east-1).
+    """
+    from langchain_aws import ChatBedrockConverse
+
+    if not os.getenv("AWS_BEARER_TOKEN_BEDROCK"):
+        raise ValueError("AWS_BEARER_TOKEN_BEDROCK not set (required for LLM_BACKEND=bedrock)")
+
+    region = os.getenv("BEDROCK_REGION") or os.getenv("AWS_REGION") or "us-east-1"
+
+    if models is None:
+        env_models = os.getenv("BEDROCK_MODELS")
+        models = [m.strip() for m in env_models.split(",") if m.strip()] if env_models else DEFAULT_BEDROCK_CHAIN
+
+    providers: List[ProviderEntry] = [
+        ProviderEntry(
+            ChatBedrockConverse(
+                model=model_id,
+                region_name=region,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            ),
+            f"Bedrock ({model_id})",
+        )
+        for model_id in models
+    ]
+    if not providers:
+        raise ValueError("No Bedrock models configured — check BEDROCK_MODELS.")
+    logger.info(f"LLM backend: Bedrock ({region}) chain={models}")
+    return ProviderPool(providers)
+
+
 def build_provider_pool(
     gemini_model: Optional[str] = None,
     openrouter_model: Optional[str] = None,
     openrouter_models: Optional[List[str]] = None,
     temperature: float = 0.0,
+    max_tokens: int = 4096,
 ) -> ProviderPool:
-    """Build a ProviderPool backed entirely by OpenRouter.
+    """Build a ProviderPool for the configured LLM backend.
+
+    The backend is chosen via the LLM_BACKEND env var:
+      - "bedrock": Amazon Bedrock Converse (Nova Pro → Nova Lite by default),
+        authenticated with a Bedrock API key in AWS_BEARER_TOKEN_BEDROCK.
+      - "openrouter" (default): the OpenRouter chain below.
 
     Parameters
     ----------
@@ -268,11 +327,14 @@ def build_provider_pool(
         Backwards-compat shorthand for *openrouter_models=[openrouter_model]*.
     gemini_model:
         Deprecated/ignored — kept for call-site backwards compatibility.
-        All routing now goes through OpenRouter.
-
-    Provider order:
-      1..N. OpenRouter chain (in *openrouter_models* order)
+    max_tokens:
+        Max output tokens (used by the Bedrock backend; the OpenRouter chain
+        leaves it unset so each model uses its own default).
     """
+    backend = (os.getenv("LLM_BACKEND") or "openrouter").strip().lower()
+    if backend == "bedrock":
+        return _build_bedrock_pool(None, temperature, max_tokens)
+
     from langchain_openai import ChatOpenAI
 
     openrouter_key = os.getenv("OPENROUTER_API_KEY")

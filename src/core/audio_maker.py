@@ -171,7 +171,15 @@ class OpenRouterTTSProvider(TTSProvider):
 
     def __init__(self, model: str, voice: str, instructions: str, api_key: str):
         from openai import OpenAI
-        self._client = OpenAI(api_key=api_key, base_url="https://openrouter.ai/api/v1")
+        # Per-request timeout prevents a hung TTS request from stalling the whole
+        # audio stage indefinitely; the provider retries once and the AudioMaker
+        # can fall back. max_retries=0 so our own retry/backoff is authoritative.
+        self._client = OpenAI(
+            api_key=api_key,
+            base_url="https://openrouter.ai/api/v1",
+            timeout=120,
+            max_retries=0,
+        )
         self._model = model
         self._voice = voice
         self._instructions = instructions
@@ -241,6 +249,115 @@ class OpenRouterTTSProvider(TTSProvider):
 
 
 # ---------------------------------------------------------------------------
+# ElevenLabs TTS provider
+# ---------------------------------------------------------------------------
+
+class ElevenLabsTTSProvider(TTSProvider):
+    """
+    TTS via the ElevenLabs text-to-speech API.
+
+    - Uses `eleven_multilingual_v2` by default, which handles Spanish well; the
+      Rioplatense radio feel comes from the chosen voice (a female Argentine
+      voice) plus voice settings, since v2 has no free-text style field.
+    - Requests raw PCM (24kHz 16-bit mono) and wraps each chunk in a WAV header
+      so chunks concatenate cleanly via soundfile.
+    - max_chunk_chars keeps requests modest for reliable pacing; longer scripts
+      are split at story/sentence boundaries and concatenated.
+    """
+
+    name = "ElevenLabs"
+    max_chunk_chars = 2500
+    _PCM_SAMPLE_RATE = 24000
+    _BASE_URL = "https://api.elevenlabs.io/v1/text-to-speech"
+
+    def __init__(
+        self,
+        api_key: str,
+        voice_id: str,
+        model_id: str = "eleven_multilingual_v2",
+        voice_settings: dict | None = None,
+    ):
+        self._api_key = api_key
+        self._voice_id = voice_id
+        self._model_id = model_id
+        self._voice_settings = voice_settings or {
+            "stability": 0.45,
+            "similarity_boost": 0.8,
+            "style": 0.0,
+            "use_speaker_boost": True,
+        }
+
+    def synthesize(self, text: str) -> bytes:
+        sub_chunks = self._split_text(text)
+        wav_parts = [self._call_api(s) for s in sub_chunks]
+        if len(wav_parts) == 1:
+            return wav_parts[0]
+        return self._concat_wavs(wav_parts)
+
+    def _call_api(self, text: str) -> bytes:
+        import json as _json
+        from urllib.request import Request, urlopen
+        from urllib.error import HTTPError
+
+        url = f"{self._BASE_URL}/{self._voice_id}?output_format=pcm_24000"
+        payload = _json.dumps({
+            "text": text,
+            "model_id": self._model_id,
+            "voice_settings": self._voice_settings,
+        }).encode()
+
+        for attempt in range(2):
+            try:
+                req = Request(
+                    url,
+                    data=payload,
+                    headers={"xi-api-key": self._api_key, "Content-Type": "application/json"},
+                )
+                with urlopen(req, timeout=120) as resp:
+                    return self._pcm_to_wav(resp.read())
+            except HTTPError as e:
+                body = e.read().decode(errors="replace")
+                if e.code == 429 and attempt == 0:
+                    logger.warning(f"ElevenLabs rate limit, retrying in {_RETRY_BASE_DELAY}s")
+                    time.sleep(_RETRY_BASE_DELAY)
+                    continue
+                # ElevenLabs returns 401 with code "quota_exceeded" when the
+                # credit balance is exhausted — classify that as a quota error
+                # (checked before the generic 401/403 auth branch) so the
+                # AudioMaker can fall back to another TTS provider.
+                if e.code == 402 or "quota" in body.lower():
+                    raise QuotaExhaustedError(f"ElevenLabs quota exhausted: {body[:160]}")
+                if e.code in (401, 403):
+                    raise RuntimeError(f"ElevenLabs auth error ({e.code}): {body[:160]}")
+                raise RuntimeError(f"ElevenLabs TTS failed ({e.code}): {body[:160]}")
+            except Exception as e:
+                if attempt == 0:
+                    time.sleep(_RETRY_BASE_DELAY)
+                    continue
+                raise RuntimeError(f"ElevenLabs TTS failed: {str(e)[:160]}")
+        raise RuntimeError("ElevenLabs TTS: exhausted retries")
+
+    def _pcm_to_wav(self, pcm: bytes) -> bytes:
+        if not pcm:
+            raise RuntimeError("Empty audio response from ElevenLabs TTS")
+        buf = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+        buf.close()
+        try:
+            with wave.open(buf.name, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(self._PCM_SAMPLE_RATE)
+                wf.writeframes(pcm)
+            with open(buf.name, "rb") as f:
+                return f.read()
+        finally:
+            try:
+                os.remove(buf.name)
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------------------
 # AudioMaker — orchestrates chunking, parallel synthesis, concat, MP3
 # ---------------------------------------------------------------------------
 
@@ -263,23 +380,51 @@ class AudioMaker:
             "de un conductor de radio informativa de Buenos Aires. "
             "El tono es cálido, claro y profesional. Ritmo ágil y constante."
         ),
+        backend: str | None = None,
+        elevenlabs_voice: str = "4wDRKlxcHNOFO5kBvE81",  # "Melisa" — female, Argentine
+        elevenlabs_model: str = "eleven_multilingual_v2",
+        elevenlabs_voice_settings: dict | None = None,
     ):
-        openrouter_key = os.getenv("OPENROUTER_API_KEY")
-        if not openrouter_key:
-            raise ValueError("OPENROUTER_API_KEY not set")
+        backend = (backend or os.getenv("TTS_BACKEND") or "openrouter").strip().lower()
 
-        try:
-            provider = OpenRouterTTSProvider(
-                model=model,
-                voice=voice,
-                instructions=system_instruction,
-                api_key=openrouter_key,
-            )
-        except ImportError:
-            logger.error("openai package is not installed. Run: uv add openai")
-            raise
+        providers: list[TTSProvider] = []
 
-        self._providers: list[TTSProvider] = [provider]
+        if backend == "elevenlabs":
+            api_key = os.getenv("ELEVENLABS_API_KEY")
+            if not api_key:
+                raise ValueError("ELEVENLABS_API_KEY not set (required for TTS_BACKEND=elevenlabs)")
+            providers.append(ElevenLabsTTSProvider(
+                api_key=api_key,
+                voice_id=elevenlabs_voice,
+                model_id=elevenlabs_model,
+                voice_settings=elevenlabs_voice_settings,
+            ))
+            # Resilience: if ElevenLabs runs out of credits mid-run, fall back
+            # to OpenRouter TTS so the briefing still ships with audio.
+            openrouter_key = os.getenv("OPENROUTER_API_KEY")
+            if openrouter_key:
+                try:
+                    providers.append(OpenRouterTTSProvider(
+                        model=model, voice=voice, instructions=system_instruction, api_key=openrouter_key,
+                    ))
+                except ImportError:
+                    pass
+        else:
+            openrouter_key = os.getenv("OPENROUTER_API_KEY")
+            if not openrouter_key:
+                raise ValueError("OPENROUTER_API_KEY not set")
+            try:
+                providers.append(OpenRouterTTSProvider(
+                    model=model,
+                    voice=voice,
+                    instructions=system_instruction,
+                    api_key=openrouter_key,
+                ))
+            except ImportError:
+                logger.error("openai package is not installed. Run: uv add openai")
+                raise
+
+        self._providers: list[TTSProvider] = providers
         self._providers_lock = threading.Lock()
 
     def generate_audio(self, text: str, output_path: str) -> str | None:

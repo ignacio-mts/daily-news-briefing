@@ -148,37 +148,121 @@ BRIEFING_TEMPLATE = """
 
         .weather {
             margin: 0 0 2em 0;
-            padding: 1em 1.2em;
-            border: 0.5pt solid #ddd;
+            padding: 0;
+            border: 0.5pt solid #dcdcdc;
+            border-radius: 4pt;
             background-color: #fafafa;
-            font-size: 9.5pt;
             color: #333;
         }
 
         .weather .weather-label {
-            font-size: 7.5pt;
+            font-size: 7pt;
             font-weight: normal;
-            letter-spacing: 0.28em;
+            letter-spacing: 0.26em;
             text-transform: uppercase;
-            color: #777;
-            margin: 0 0 0.6em 0;
-        }
-
-        .weather .weather-today {
-            font-weight: bold;
-            margin: 0 0 0.5em 0;
-            color: #000;
-        }
-
-        .weather .weather-upcoming {
+            color: #888;
             margin: 0;
-            line-height: 1.6;
-            color: #555;
+            padding: 0.7em 1.1em;
+            border-bottom: 0.5pt solid #ececec;
         }
 
-        .weather .weather-upcoming li {
-            list-style: none;
-            padding: 0;
+        /* Today: big temperature on the left, condition + rain on the right. */
+        .weather .weather-today {
+            display: table;
+            width: 100%;
+            padding: 0.75em 1.1em;
+            box-sizing: border-box;
+        }
+
+        .weather .wt-left {
+            display: table-cell;
+            vertical-align: middle;
+            white-space: nowrap;
+        }
+
+        .weather .wt-temp {
+            font-size: 20pt;
+            font-weight: bold;
+            color: #111;
+            line-height: 1;
+        }
+
+        .weather .wt-min {
+            font-size: 11pt;
+            font-weight: normal;
+            color: #999;
+        }
+
+        .weather .wt-right {
+            display: table-cell;
+            vertical-align: middle;
+            text-align: right;
+        }
+
+        .weather .wt-cond {
+            display: block;
+            font-size: 10pt;
+            color: #222;
+            text-transform: capitalize;
+        }
+
+        .weather .wt-rain {
+            display: block;
+            font-size: 8pt;
+            color: #888;
+        }
+
+        /* Upcoming days: three equal, separated columns. */
+        .weather .weather-upcoming {
+            display: table;
+            table-layout: fixed;
+            width: 100%;
+            border-top: 0.5pt solid #ececec;
+        }
+
+        .weather .wu-day {
+            display: table-cell;
+            width: 33.33%;
+            text-align: center;
+            padding: 0.7em 0.4em;
+            border-left: 0.5pt solid #ececec;
+            vertical-align: top;
+        }
+
+        .weather .wu-day.first {
+            border-left: none;
+        }
+
+        .weather .wu-name {
+            font-size: 7pt;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: #999;
+            margin: 0 0 0.35em 0;
+        }
+
+        .weather .wu-temp {
+            font-size: 10pt;
+            font-weight: bold;
+            color: #222;
+            margin: 0 0 0.2em 0;
+        }
+
+        .weather .wu-temp .wu-min {
+            font-weight: normal;
+            color: #999;
+        }
+
+        .weather .wu-cond {
+            font-size: 7.5pt;
+            color: #555;
+            text-transform: capitalize;
+            margin: 0 0 0.15em 0;
+        }
+
+        .weather .wu-rain {
+            font-size: 7pt;
+            color: #999;
             margin: 0;
         }
     </style>
@@ -194,19 +278,26 @@ BRIEFING_TEMPLATE = """
     {% if weather %}
     <div class="weather">
         <p class="weather-label">Clima · {{ weather.location_name }}</p>
-        <p class="weather-today">
-            Hoy: {{ "%.0f"|format(weather.today.temp_max) }}° / {{ "%.0f"|format(weather.today.temp_min) }}°C ·
-            {{ weather.today.condition }} · lluvia {{ weather.today.precip_prob }}%
-        </p>
+        <div class="weather-today">
+            <div class="wt-left">
+                <span class="wt-temp">{{ "%.0f"|format(weather.today.temp_max) }}°<span class="wt-min"> / {{ "%.0f"|format(weather.today.temp_min) }}°C</span></span>
+            </div>
+            <div class="wt-right">
+                <span class="wt-cond">{{ weather.today.condition }}</span>
+                <span class="wt-rain">lluvia {{ weather.today.precip_prob }}%</span>
+            </div>
+        </div>
         {% if weather.upcoming %}
-        <ul class="weather-upcoming">
+        <div class="weather-upcoming">
         {% for day in weather.upcoming %}
-            <li>
-                {{ day.label }}: {{ "%.0f"|format(day.temp_max) }}° / {{ "%.0f"|format(day.temp_min) }}°C ·
-                {{ day.condition }} · lluvia {{ day.precip_prob }}%
-            </li>
+            <div class="wu-day{% if loop.first %} first{% endif %}">
+                <p class="wu-name">{{ day.label }}</p>
+                <p class="wu-temp">{{ "%.0f"|format(day.temp_max) }}°<span class="wu-min"> / {{ "%.0f"|format(day.temp_min) }}°</span></p>
+                <p class="wu-cond">{{ day.condition }}</p>
+                <p class="wu-rain">lluvia {{ day.precip_prob }}%</p>
+            </div>
         {% endfor %}
-        </ul>
+        </div>
         {% endif %}
     </div>
     {% endif %}
