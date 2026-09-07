@@ -122,6 +122,11 @@ generados y el historial de dedup persisten en `./workspace` del host.
 4. Alternativa sin Compose: programá una tarea diaria en el **Task Scheduler**
    del NAS que ejecute `docker compose run --rm -e RUN_ONCE=true news-briefing`.
 
+**Deploy en un comando:** una vez clonado el repo y creado el `.env` en el NAS,
+`./scripts/deploy_nas.sh` hace `git pull` + build + `up -d` (agregá `--test`
+para correr un briefing al instante). Es lo que puede ejecutar por SSH un agente
+local de Cursor corriendo en tu Mac, sin que tengas que hacerlo a mano.
+
 ## Sin servidor propio: Cursor Scheduled Agent
 
 Si no querés mantener un NAS ni GitHub Actions, podés correr el briefing todos
