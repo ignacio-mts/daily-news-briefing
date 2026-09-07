@@ -104,7 +104,7 @@ docker compose up -d --build
 ```
 
 El contenedor queda levantado y corre el pipeline **una vez por día** a la hora
-`RUN_AT_UTC` (por defecto `08:07` UTC = `05:07` en Buenos Aires). Los PDFs/MP3
+`RUN_AT_UTC` (por defecto `09:30` UTC = `06:30` en Buenos Aires). Los PDFs/MP3
 generados y el historial de dedup persisten en `./workspace` del host.
 
 - **Cambiar el horario:** editá `RUN_AT_UTC` (formato `HH:MM`, en UTC) en

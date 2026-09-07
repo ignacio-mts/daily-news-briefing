@@ -37,9 +37,9 @@ RUN uv run playwright install --with-deps chromium
 # 3) Application source.
 COPY . .
 
-# Defaults (override at runtime). RUN_AT_UTC 08:07 = 05:07 in Buenos Aires.
+# Defaults (override at runtime). RUN_AT_UTC 09:30 = 06:30 in Buenos Aires.
 ENV TZ=America/Argentina/Buenos_Aires \
-    RUN_AT_UTC=08:07 \
+    RUN_AT_UTC=09:30 \
     RUN_ONCE=false
 
 RUN chmod +x scripts/entrypoint.sh

@@ -7,7 +7,7 @@
 #                              scheduler, e.g. the NAS task scheduler, or testing).
 #   RUN_ONCE=false (default) → stay up and run once per day at RUN_AT_UTC.
 #
-# RUN_AT_UTC is "HH:MM" in UTC (default 08:07 UTC = 05:07 America/Argentina/Buenos_Aires).
+# RUN_AT_UTC is "HH:MM" in UTC (default 09:30 UTC = 06:30 America/Argentina/Buenos_Aires).
 set -euo pipefail
 
 cd /app
@@ -26,7 +26,7 @@ if [ "${RUN_ONCE:-false}" = "true" ]; then
   exit 0
 fi
 
-RUN_AT_UTC="${RUN_AT_UTC:-08:07}"
+RUN_AT_UTC="${RUN_AT_UTC:-09:30}"
 echo "[entrypoint] scheduled mode — running daily at ${RUN_AT_UTC} UTC"
 
 while true; do

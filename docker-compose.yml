@@ -14,8 +14,8 @@ services:
     env_file:
       - .env
     environment:
-      # Daily run time, in UTC. 08:07 UTC = 05:07 in Buenos Aires (ART, UTC-3).
-      RUN_AT_UTC: "08:07"
+      # Daily run time, in UTC. 09:30 UTC = 06:30 in Buenos Aires (ART, UTC-3).
+      RUN_AT_UTC: "09:30"
       # Set to "true" to run once and exit (e.g. if you prefer the NAS scheduler).
       RUN_ONCE: "false"
     volumes:
