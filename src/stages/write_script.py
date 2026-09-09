@@ -64,12 +64,14 @@ def run_write_script(target_dir: str = None) -> str | None:
         return None
 
     config = _load_config()
+    project_cfg = config.get("project", {})
     categories_cfg = config.get("categories", {})
     category_display_names = {
         cat: cfg.get("display_name", cat)
         for cat, cfg in categories_cfg.items()
     }
-    reader_profile = config.get("project", {}).get("reader_profile", "")
+    category_order = project_cfg.get("category_order", [])
+    reader_profile = project_cfg.get("reader_profile", "")
 
     # Optional weather block — produced by the fetch_weather stage.
     weather: WeatherForecast | None = None
@@ -90,6 +92,7 @@ def run_write_script(target_dir: str = None) -> str | None:
             folder_name=os.path.basename(target_dir),
             weather=weather,
             reader_profile=reader_profile,
+            category_order=category_order,
         )
     except Exception as e:
         console.print(f"[bold red]Failed to generate radio script: {e}[/bold red]")

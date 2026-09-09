@@ -463,7 +463,7 @@ class AudioMaker:
                 import shutil
                 shutil.copy(tmp_wavs[0], output_path)
             else:
-                self._concat_wavs(tmp_wavs, output_path)
+                self._concat_wavs(tmp_wavs, output_path, chunk_texts=chunks)
 
         finally:
             for p in tmp_wavs:
@@ -517,18 +517,54 @@ class AudioMaker:
                 return None
 
     @staticmethod
-    def _concat_wavs(wav_paths: list[str], output_path: str):
-        """Concatenate WAV files using soundfile + numpy (handles non-standard headers)."""
+    def _is_section_header_chunk(text: str) -> bool:
+        """True for a short standalone line (category announcement), not a story block."""
+        t = (text or "").strip()
+        return bool(t) and len(t) <= 100 and "\n" not in t
+
+    @staticmethod
+    def _silence_frames(sample_rate: int, like, gap_ms: int = 500):
+        """Return a ~gap_ms silence array matching `like`'s dtype/channels."""
+        import numpy as np
+
+        n = max(1, int(sample_rate * gap_ms / 1000.0))
+        if getattr(like, "ndim", 1) > 1:
+            return np.zeros((n, like.shape[1]), dtype=like.dtype)
+        return np.zeros(n, dtype=like.dtype)
+
+    @staticmethod
+    def _concat_wavs(
+        wav_paths: list[str],
+        output_path: str,
+        chunk_texts: list[str] | None = None,
+        header_gap_ms: int = 500,
+    ):
+        """Concatenate WAV files using soundfile + numpy (handles non-standard headers).
+
+        When `chunk_texts` is provided, a short pause is inserted after each
+        category-header chunk so section announcements don't run into the
+        following story.
+        """
         import numpy as np
         import soundfile as sf
 
         all_frames = []
         sample_rate = None
-        for path in wav_paths:
+        for i, path in enumerate(wav_paths):
             data, sr = sf.read(path, dtype="int16", always_2d=False)
             if sample_rate is None:
                 sample_rate = sr
             all_frames.append(data)
+            is_header = bool(
+                chunk_texts
+                and i < len(wav_paths) - 1
+                and i < len(chunk_texts)
+                and AudioMaker._is_section_header_chunk(chunk_texts[i])
+            )
+            if is_header and header_gap_ms > 0:
+                all_frames.append(
+                    AudioMaker._silence_frames(sample_rate, data, gap_ms=header_gap_ms)
+                )
         combined = np.concatenate(all_frames)
         sf.write(output_path, combined, sample_rate, subtype="PCM_16")
 

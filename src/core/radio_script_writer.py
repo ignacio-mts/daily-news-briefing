@@ -1,23 +1,22 @@
-import os
 import re
 import calendar
 import logging
-from typing import Dict, List, Any
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Dict, List, Any, Iterable, Sequence, Tuple
 
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 
-from src.core.provider_pool import build_provider_pool
+from src.core.provider_pool import build_provider_pool, recommended_max_workers
 from src.core.weather import WeatherForecast, format_for_script
 
 logger = logging.getLogger("news_briefing")
 
-_SYSTEM_PROMPT = """Sos el conductor del resumen diario de noticias. El estilo es el del Financial Times Daily Briefing: directo, denso en información, sin relleno.
+_OUTRO = "Este fue el Estado de las cosas, hasta la próxima edición."
 
-Reglas estrictas:
-- El saludo, la fecha y la hora se agregan automáticamente antes de tu texto. NO escribas ningún saludo ("buenos días", "buenas tardes", "buenas noches"), ni la fecha ni la hora: empezá directo por el contenido.
-- {weather_rule}
-- Al entrar en cada sección, anunciá el nombre de la categoría con una línea corta ("Argentina.", "Mundo.", "Tecnología.", "Ciencia.", "Negocios.") y nada más.
+# Shared density / style rules. Do not loosen the 2–3 sentence / paper /
+# actividades constraints — they are the product voice of the briefing.
+_STORY_DENSITY_RULES = """\
 - Antes de cada noticia, poné una línea titular oral corta que anticipe el tema — máximo ocho palabras, como si fuera el zócalo de un noticiero. Ejemplos: "Inflación de febrero." / "Milei en Madrid." / "Nvidia apuesta a la IA abierta." Esa línea va sola, seguida de una pausa implícita (punto y aparte), y después el desarrollo.
 - Justo después del titular oral y antes del desarrollo, atribuí la fuente con una frase corta que mencione los medios que reportaron la noticia. Usá fórmulas variadas para no repetir siempre la misma: "Según Infobae y Página 12,", "Reportan Clarín y La Nación,", "Lo informan TN, Ámbito y Perfil,", "De acuerdo a Reuters,". Si hay un solo medio, citalo igual ("Según Infobae,"). Si hay más de tres medios, mencioná los dos o tres más relevantes y cerrá con "entre otros". Esta atribución va integrada con la oración del desarrollo, no en una línea aparte.
 - Sin filler ("acá te contamos", "seguí con nosotros", "como siempre"): cada oración tiene que aportar información.
@@ -25,16 +24,31 @@ Reglas estrictas:
 - Extensión por noticia: dos a tres oraciones que capturen el hecho central, el contexto relevante y la consecuencia. Tratá a todas las historias con la misma profundidad — si pasaron el filtro de selección, merecen el mismo espacio. Excepciones por tipo de contenido (no por importancia):
   * **Papers científicos** (de fuentes como Nature, The Lancet, NEJM, HuggingFace Papers, Nature Medicine): una sola oración con título, autor o institución principal y el aporte central. No desarrolles.
   * **Recomendaciones de actividades** (de fuentes como MalevaMag, Time Out, Indie Hoy): dos oraciones que mencionen el evento, lugar y fecha si está disponible. Sumá siempre la fuente.
-- Cerrá SIEMPRE con esta oración exacta, sin modificarla: "Este fue el Estado de las cosas, hasta la próxima edición."
 - Voseo natural pero sobrio. El tono es el de un corresponsal, no el de un animador.
 - Convertí números y siglas en formas hablables ("el tres coma nueve por ciento", "la inteligencia artificial").
 - No incluyas indicaciones de dirección, corchetes ni anotaciones."""
 
-_USER_TEMPLATE = """Convertí estas noticias en un guión de audio conciso en español rioplatense.
+_SYSTEM_PROMPT = """Sos el conductor del resumen diario de noticias. El estilo es el del Financial Times Daily Briefing: directo, denso en información, sin relleno.
+
+Reglas estrictas:
+- El saludo, la fecha, la hora, el clima, los encabezados de categoría y el cierre se agregan en código. NO escribas ningún saludo ("buenos días", "buenas tardes", "buenas noches"), ni la fecha ni la hora, ni un bloque de clima, ni el nombre de la categoría, ni la oración de cierre.
+- NO inventes encabezados de sección ("Argentina.", "Mundo.", "Tecnología.", etc.): el código los inserta. Escribí SOLO los bloques de noticias de esta categoría.
+""" + _STORY_DENSITY_RULES
+
+_USER_TEMPLATE = """Convertí estas noticias en un guión de audio conciso en español rioplatense. Solo las noticias, sin nombre de categoría.
 
 {news_content}
 
 Guión listo para locutar, sin anotaciones."""
+
+_WEATHER_SYSTEM = """Sos el conductor del resumen diario de noticias. Escribí SOLO el bloque corto del clima, en dos o tres oraciones máximo, sonando natural (por ejemplo: 'En Buenos Aires, la jornada arranca con X grados y se espera una máxima de Y, con cielo Z. Para los próximos días...'). Mencioná la máxima, la mínima y la condición de hoy, y resumí brevemente qué se espera mañana y los días siguientes. Usá grados Celsius (no Fahrenheit).
+No escribas saludo, fecha, hora, noticias ni cierre. Voseo natural pero sobrio."""
+
+_WEATHER_USER = """Datos del clima:
+
+{weather_block}
+
+Bloque de clima listo para locutar, sin anotaciones."""
 
 _DAYS_ES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 _MONTHS_ES = [
@@ -141,15 +155,162 @@ def _strip_leading_greeting(script: str) -> str:
     return s[m.end():].lstrip() if m else s
 
 
+def _spoken_category_header(display_name: str) -> str:
+    """Short standalone spoken header, e.g. 'Argentina.' / 'Mundo.'"""
+    name = (display_name or "").strip().rstrip(".")
+    if not name:
+        return ""
+    return f"{name}."
+
+
+def _display_name_for(category: str, display: Dict[str, str] | None) -> str:
+    display = display or {}
+    if category in display and display[category]:
+        return str(display[category]).strip()
+    return category.replace("_", " ").title()
+
+
+def _ordered_category_keys(
+    redactions_data: Dict[str, List[Dict[str, Any]]],
+    category_order: Sequence[str] | None,
+) -> List[str]:
+    """Return category keys in `category_order`, then any leftovers."""
+    order = list(category_order or [])
+    seen: set[str] = set()
+    keys: List[str] = []
+    for key in order:
+        if key in redactions_data:
+            keys.append(key)
+            seen.add(key)
+    for key in redactions_data:
+        if key not in seen:
+            keys.append(key)
+    return keys
+
+
+def _strip_outro(script: str) -> str:
+    """Drop a trailing canonical closing line if the LLM emitted one."""
+    return re.sub(
+        r"\s*Este fue el Estado de las cosas, hasta la próxima edición\.?\s*$",
+        "",
+        script.strip(),
+        flags=re.IGNORECASE,
+    ).strip()
+
+
+def _strip_category_headers(script: str, display_names: Iterable[str]) -> str:
+    """Remove standalone spoken category headers the LLM may have invented."""
+    names = []
+    for raw in display_names:
+        name = (raw or "").strip().rstrip(".")
+        if name:
+            names.append(re.escape(name))
+    if not names:
+        return script
+    pattern = re.compile(
+        rf"^(?:{'|'.join(names)})\.\s*$",
+        re.IGNORECASE | re.MULTILINE,
+    )
+    cleaned = pattern.sub("", script)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+
+def _format_items_for_prompt(items: List[Dict[str, Any]]) -> str:
+    news_parts: List[str] = []
+    for i, item in enumerate(items, 1):
+        news_parts.append(f"{i}. {item.get('title', '').strip()}")
+        sources = item.get("sources") or []
+        if sources:
+            news_parts.append(f"Fuentes: {', '.join(sources)}")
+        summary = item.get("summary", "").strip()
+        if summary:
+            news_parts.append(summary)
+        news_parts.append("")
+    return "\n".join(news_parts).strip()
+
+
+def assemble_radio_script(
+    intro_line: str,
+    weather_copy: str,
+    category_blocks: Sequence[Tuple[str, str]],
+    outro: str = _OUTRO,
+) -> str:
+    """Build the final spoken script with deterministic section headers.
+
+    Each non-empty category becomes a short standalone header line
+    (`Argentina.`) followed by that category's story copy. Intro, weather
+    and outro are owned by code.
+    """
+    parts: List[str] = []
+    if intro_line and intro_line.strip():
+        parts.append(intro_line.strip())
+    if weather_copy and weather_copy.strip():
+        parts.append(weather_copy.strip())
+    for display_name, body in category_blocks:
+        body = (body or "").strip()
+        if not body:
+            continue
+        header = _spoken_category_header(display_name)
+        if header:
+            parts.append(header)
+        parts.append(body)
+    parts.append(outro)
+    return "\n\n".join(parts)
+
+
+def _clean_llm_copy(text: str, display_names: Iterable[str]) -> str:
+    cleaned = _strip_leading_greeting(text or "")
+    cleaned = _strip_category_headers(cleaned, display_names)
+    return _strip_outro(cleaned)
+
+
 class RadioScriptWriter:
     """
     Uses an LLM to rewrite structured briefing items into a natural,
     conversational radio script in Español Rioplatense.
     """
 
-    def __init__(self, model_name: str = "gemini-flash-latest"):
+    def __init__(self, model_name: str = "gemini-flash-latest", pool=None):
         # Routes through OpenRouter chain: Qwen3 → DeepSeek → Gemini Flash → GPT-4o-mini.
-        self._pool = build_provider_pool(temperature=0.7)
+        # `pool` is injectable so unit tests can skip real provider setup.
+        self._pool = pool if pool is not None else build_provider_pool(temperature=0.7)
+
+    def _invoke_text(self, prompt: ChatPromptTemplate, invoke_input: dict, error_prefix: str) -> str:
+        return self._pool.invoke(
+            lambda p: (prompt | p.llm | StrOutputParser()).invoke(invoke_input),
+            error_prefix=error_prefix,
+        )
+
+    def _write_weather(self, weather: WeatherForecast) -> str:
+        prompt = ChatPromptTemplate.from_messages([
+            ("system", _WEATHER_SYSTEM),
+            ("user", _WEATHER_USER),
+        ])
+        raw = self._invoke_text(
+            prompt,
+            {"weather_block": format_for_script(weather)},
+            error_prefix="Radio script weather: ",
+        )
+        return raw.strip()
+
+    def _write_category_stories(
+        self,
+        items: List[Dict[str, Any]],
+        reader_profile_rule: str,
+    ) -> str:
+        prompt = ChatPromptTemplate.from_messages([
+            ("system", _SYSTEM_PROMPT),
+            ("user", _USER_TEMPLATE),
+        ])
+        raw = self._invoke_text(
+            prompt,
+            {
+                "news_content": _format_items_for_prompt(items),
+                "reader_profile_rule": reader_profile_rule,
+            },
+            error_prefix="Radio script: ",
+        )
+        return raw.strip()
 
     def write_script(
         self,
@@ -158,55 +319,21 @@ class RadioScriptWriter:
         folder_name: str = None,
         weather: WeatherForecast | None = None,
         reader_profile: str = "",
+        category_order: Sequence[str] | None = None,
     ) -> str:
         """
         Takes the redactions dict (category -> list of BriefingItem dicts)
         and returns a natural radio script string ready for TTS.
         folder_name: timestamp folder like '20260313-103500', used for the intro line.
         weather: optional forecast prepended right after the greeting.
+        category_order: explicit section order (from project.category_order).
         """
         display = category_display_names or {}
         intro_line = _build_intro_line(folder_name) if folder_name else ""
-
-        if weather is not None:
-            weather_block = format_for_script(weather)
-            weather_rule = (
-                "Empezá directamente con un bloque corto del clima, antes de la primera sección, "
-                "en dos o tres oraciones máximo, sonando natural "
-                "(por ejemplo: 'En Buenos Aires, la jornada arranca con X grados y se espera una "
-                "máxima de Y, con cielo Z. Para los próximos días...'). Mencioná la máxima, "
-                "la mínima y la condición de hoy, y resumí brevemente qué se espera mañana y "
-                "los días siguientes. Usá grados Celsius (no Fahrenheit). Datos del clima:\n"
-                f"{weather_block}"
-            )
-        else:
-            weather_rule = (
-                "No hay datos de clima disponibles para esta edición: omití cualquier bloque "
-                "de clima y pasá directo a las secciones de noticias."
-            )
-
-        news_parts = []
-        for category, items in redactions_data.items():
-            if not items:
-                continue
-            section_name = display.get(category, category.replace("_", " ").title())
-            news_parts.append(f"=== {section_name.upper()} ===\n")
-            for i, item in enumerate(items, 1):
-                news_parts.append(f"{i}. {item.get('title', '').strip()}")
-                sources = item.get("sources") or []
-                if sources:
-                    news_parts.append(f"Fuentes: {', '.join(sources)}")
-                summary = item.get("summary", "").strip()
-                if summary:
-                    news_parts.append(summary)
-                news_parts.append("")
-
-        news_content = "\n".join(news_parts)
-
-        prompt = ChatPromptTemplate.from_messages([
-            ("system", _SYSTEM_PROMPT),
-            ("user", _USER_TEMPLATE),
-        ])
+        display_names = [
+            _display_name_for(cat, display)
+            for cat in _ordered_category_keys(redactions_data, category_order)
+        ]
 
         if reader_profile and reader_profile.strip():
             reader_profile_rule = (
@@ -216,25 +343,63 @@ class RadioScriptWriter:
         else:
             reader_profile_rule = "Escribí para un oyente informado, sin explicar lo obvio."
 
-        invoke_input = {
-            "news_content": news_content,
-            "weather_rule": weather_rule,
-            "reader_profile_rule": reader_profile_rule,
-        }
+        ordered_keys = _ordered_category_keys(redactions_data, category_order)
+        jobs: List[Tuple[str, str, List[Dict[str, Any]]]] = []
+        # ("weather", "", []) or ("category", key, items)
+        if weather is not None:
+            jobs.append(("weather", "", []))
+        for key in ordered_keys:
+            items = redactions_data.get(key) or []
+            if items:
+                jobs.append(("category", key, items))
 
-        logger.info("Generating radio script with LLM...")
-        script = self._pool.invoke(
-            lambda p: (prompt | p.llm | StrOutputParser()).invoke(invoke_input),
-            error_prefix="Radio script: ",
+        weather_copy = ""
+        stories_by_cat: Dict[str, str] = {}
+
+        def _run_job(job):
+            kind, key, items = job
+            if kind == "weather":
+                return kind, key, self._write_weather(weather)
+            return kind, key, self._write_category_stories(items, reader_profile_rule)
+
+        n_cats = sum(1 for kind, _, _ in jobs if kind == "category")
+        logger.info(
+            f"Generating radio script ({n_cats} categor"
+            f"{'y' if n_cats == 1 else 'ies'}"
+            f"{' + weather' if weather is not None else ''}) with LLM..."
         )
 
-        # La intro (saludo + fecha + hora) es determinística y propiedad del
-        # código: quitamos cualquier saludo que el LLM haya escrito y anteponemos
-        # la intro canónica una sola vez. Esto evita el saludo duplicado que
-        # aparecía algunos días cuando el modelo repetía la línea de inicio.
-        script = _strip_leading_greeting(script)
-        if intro_line:
-            script = f"{intro_line}\n\n{script}"
+        if not jobs:
+            script = assemble_radio_script(intro_line, "", [])
+            logger.info(f"Radio script generated ({len(script)} chars)")
+            return script
+
+        workers = recommended_max_workers(default=4, cap=8)
+        workers = min(workers, len(jobs))
+        if workers <= 1:
+            results = [_run_job(job) for job in jobs]
+        else:
+            results = []
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = {executor.submit(_run_job, job): job for job in jobs}
+                for future in as_completed(futures):
+                    results.append(future.result())
+
+        for kind, key, text in results:
+            cleaned = _clean_llm_copy(text, display_names)
+            if kind == "weather":
+                weather_copy = cleaned
+            else:
+                stories_by_cat[key] = cleaned
+
+        category_blocks: List[Tuple[str, str]] = []
+        for key in ordered_keys:
+            body = stories_by_cat.get(key, "").strip()
+            if not body:
+                continue
+            category_blocks.append((_display_name_for(key, display), body))
+
+        script = assemble_radio_script(intro_line, weather_copy, category_blocks)
 
         logger.info(f"Radio script generated ({len(script)} chars)")
         return script

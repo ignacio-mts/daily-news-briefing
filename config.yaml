@@ -1,6 +1,6 @@
 project:
   language: "Español Rioplatense"
-  global_max_stories: 30 # Total stories in the briefing
+  global_max_stories: 44 # Total stories in the briefing (~+1–2 per category)
   category_order: ["argentina", "world_news", "investigacion", "technology", "ciberseguridad", "science", "business", "actividades"]
   # Perfil del lector: se inyecta en el prompt de redacción para calibrar qué
   # dar por sabido y qué explicar. Editá esto para cambiar el tono/las asunciones.
