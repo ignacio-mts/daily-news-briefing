@@ -48,7 +48,104 @@ class SelectedStory(BaseModel):
 class SelectionOutput(BaseModel):
     selected_stories: List[SelectedStory] = Field(description="List of selected stories, ordered by importance")
 
+# Prompts extracted so tests can assert editorial reject language without
+# constructing a live LLM. Keep in sync with select_top_stories.
+SELECTION_SYSTEM_PROMPT = (
+    "You are an expert Editor-in-Chief for a premium daily briefing. "
+    "Your reader is an informed adult in Argentina (tech/finance) who wants to understand what genuinely matters in the world and in their country. "
+    "They value substance, consequence and analysis. They want FACTS, not opinions. They have ZERO interest in service/utility journalism, "
+    "opinion/editorial content, filler or clickbait. Be a strict, discerning editor: relevance and impact for THIS reader come first. "
+    "Apply a consequence test: if a story cannot explain why it matters to this Argentine reader, to Argentina, or to the world order/markets they follow, it does not belong in the briefing."
+)
+
+SELECTION_USER_PROMPT = """Here is a list of news clusters (stories). Each line shows the ClusterID, how many distinct outlets cover it (Outlets(N) with their names), the URL sections, optional Flags (e.g. low_consequence), and a Topic summary.
+
+            Task:
+            1. Select UP TO {max_stories} stories total from the provided list. {max_stories} is a MAXIMUM, not a quota: only include a story if it is genuinely important and relevant for the reader. It is better to return fewer high-quality stories than to pad the briefing with weak ones. If fewer than {max_stories} stories are worthy, return only the worthy ones.
+            2. **Assign a Category**: For each selected story, assign it to one of the following categories based on its content: {categories_list}.
+            3. **Prioritize Interests**: Use the following interests map to decide what is important for each category:
+            {interests_json}
+
+            Editorial criteria — judge every story by these:
+            - **Consequence test for THIS reader (Argentina, informed tech/finance adult)**: every selected story must answer "why does this matter to me / to Argentina / to the world order or markets I care about?". If the only hook is "interesting abroad", reject.
+            - **REJECT foreign domestic trivia (ALL categories, including business)**: salary/compensation/pay packages of foreign officials and ministers are not "economics" just because they have a dollar figure. Also reject local bureaucratic HR, municipal politics abroad, and celebrity politicians' personal finances — unless the event itself moves markets, FX, diplomacy, or has clear Argentina/global consequence.
+            - **Prefer high Outlets(N)** as the strongest importance signal. For Outlets(1) on foreign domestic topics, hard reject unless extraordinary (the event itself clearly moves markets, diplomacy, or regional stability).
+            - **Flags: low_consequence** is a deterministic red flag (typically foreign official pay/HR). Reject unless the event itself clearly moves markets, diplomacy, or regional stability.
+            - **Multi-source consensus is the strongest importance signal**: a real, important event is independently reported by SEVERAL distinct outlets (high Outlets(N)). Treat single-outlet items (Outlets(1)) with strong skepticism — they are far more likely to be advertorials, PR, niche or filler. A single-outlet story must clear a high bar (genuinely major and hard news) to be selected.
+            - **REJECT advertorial / branded / PR content**: discard product launches and commercial announcements dressed as news ("empresa X lanzó/presentó el nuevo modelo Y"), car/gadget test-drives and reviews, price guides and "cuánto cuesta/sale" service pieces, branded content, publinotas and sponsored posts. Section hints like `autos`, `branded-content`, `publinota`, `moda`, `lifestyle`, `promociones` are red flags.
+            - **NO duplicate events**: if several clusters clearly cover the SAME underlying event, select only ONE — the best-sourced one (highest Outlets(N)) — and skip the rest. Do not fill the briefing with variations of the same story.
+            - **Facts, not opinion (applies to ALL categories)**: Select reporting on events and facts. REJECT opinion pieces, editorials, op-eds, columns, analysis whose value is the author's viewpoint, hot-takes and commentary. Report what happened, not what someone thinks about it.
+            - **Sports — only exceptional events (ALL categories)**: Include sports ONLY for truly exceptional events: World Cups, Copa Libertadores, finals and key results of national teams or top clubs in major international competitions, Grand Slam results, Olympics, world championships. REJECT local-league matches, minor leagues, routine fixtures and match chronicles without wider significance.
+            - **Impact & relevance**: Prefer stories with real significance and consequences for the reader. A story's importance is about WHAT happened and WHY it matters, not raw article count.
+            - **REJECT service / utility journalism**: discard "how-to" and "where/when" pieces — e.g. where or how to vote, electoral-roll lookups, how to do paperwork, schedules, holidays, payment calendars, step-by-step guides, "everything you need to know" explainers. For an election, the relevant story is the RESULT and its consequences, never the voting logistics.
+            - **REJECT filler**: celebrity gossip, soft human-interest with no wider significance, virals, curiosities, horoscopes, weather, clickbait listicles, and routine police-blotter items without national relevance.
+            - **Avoid niche-audience pieces** whose only value is to a small specific group (e.g. logistics for a diaspora in another country) — unless the underlying event has broad importance.
+            - For each selected story, your `reason` should state concisely why it matters for the reader.
+
+            Clusters:
+            {clusters_text}
+
+            {format_instructions}
+            """
+
 # --- Curator Implementation ---
+
+def iter_selection_cluster_lines(
+    clusters: List[NewsCluster],
+    articles_by_id: Optional[Dict[int, Dict[str, Any]]] = None,
+    signal_config=None,
+    drop_advertorials: bool = True,
+    console: Optional["RichConsole"] = None,
+) -> tuple[List[str], int]:
+    """Build annotated cluster lines for the selector prompt.
+
+    Returns (lines, advertorials_dropped). Advertorial clusters are omitted
+    from `lines` when `drop_advertorials` is True. Remaining lines may include
+    a Flags: low_consequence suffix for foreign official pay trivia.
+    """
+    from src.core.story_signals import (
+        SignalConfig,
+        cluster_signals,
+        format_selection_flags,
+        is_low_consequence_foreign_trivia,
+    )
+
+    cfg = signal_config or SignalConfig()
+    by_id = articles_by_id or {}
+    lines: List[str] = []
+    dropped = 0
+    for c in clusters:
+        if by_id:
+            sig = cluster_signals(c.article_ids, by_id, cfg, topic_summary=c.topic_summary)
+            if drop_advertorials and sig["advertorial"]:
+                dropped += 1
+                logger.info(
+                    f"Dropping advertorial cluster {c.id} ({sig['advertorial_reason']}): {c.topic_summary[:70]}"
+                )
+                if console:
+                    console.print(
+                        f"  [yellow]✕ advertorial dropped[/yellow] "
+                        f"[dim]({sig['advertorial_reason']}): {c.topic_summary[:70]}[/dim]"
+                    )
+                continue
+            outlets = sig["sources"] or ["desconocido"]
+            outlets_str = ", ".join(outlets[:6]) + (" …" if len(outlets) > 6 else "")
+            sections_str = ", ".join(sig["sections"][:4]) if sig["sections"] else "—"
+            lines.append(
+                f"ClusterID: {c.id} | Outlets({sig['source_count']}): {outlets_str} "
+                f"| Sections: {sections_str}{format_selection_flags(sig)} | Topic: {c.topic_summary}"
+            )
+        else:
+            low, reason = is_low_consequence_foreign_trivia(c.topic_summary)
+            flags = format_selection_flags(
+                {"low_consequence": low, "low_consequence_reason": reason}
+            )
+            lines.append(
+                f"ClusterID: {c.id} | Outlets(?): ?{flags} | Topic: {c.topic_summary} "
+                f"(articles: {len(c.article_ids)})"
+            )
+    return lines, dropped
+
 
 def load_all_articles(base_path: str) -> List[Dict[str, Any]]:
     """Loads all JSON articles from all categories, returning them with a temporary numeric ID."""
@@ -449,45 +546,23 @@ class LLMClusterMaker:
         """Selects the top N most important stories from the clusters, based on interests.
 
         When `articles_by_id` is provided, each cluster is enriched with
-        provenance signals (distinct outlets, URL sections) and advertorial
-        detection. Advertorial/branded/product-PR clusters are hard-dropped
-        before the LLM ever sees them (when `drop_advertorials`), and the
-        remaining clusters are annotated with how many independent outlets
-        cover them so the model can prefer real, corroborated stories and skip
-        near-duplicate events.
+        provenance signals (distinct outlets, URL sections), advertorial
+        detection, and a low_consequence flag for foreign official pay trivia.
+        Advertorial/branded/product-PR clusters are hard-dropped before the
+        LLM ever sees them (when `drop_advertorials`). Remaining clusters are
+        annotated with outlet count and optional Flags so the model can prefer
+        corroborated stories and skip near-duplicate or low-consequence events.
         """
         if not clusters:
             return []
 
-        from src.core.story_signals import SignalConfig, cluster_signals
-
-        cfg = signal_config or SignalConfig()
-        by_id = articles_by_id or {}
-
-        clusters_input = []
-        dropped = 0
-        for c in clusters:
-            if by_id:
-                sig = cluster_signals(c.article_ids, by_id, cfg)
-                if drop_advertorials and sig["advertorial"]:
-                    dropped += 1
-                    logger.info(f"Dropping advertorial cluster {c.id} ({sig['advertorial_reason']}): {c.topic_summary[:70]}")
-                    if console:
-                        console.print(f"  [yellow]✕ advertorial dropped[/yellow] [dim]({sig['advertorial_reason']}): {c.topic_summary[:70]}[/dim]")
-                    continue
-                outlets = sig["sources"] or ["desconocido"]
-                outlets_str = ", ".join(outlets[:6]) + (" …" if len(outlets) > 6 else "")
-                sections_str = ", ".join(sig["sections"][:4]) if sig["sections"] else "—"
-                clusters_input.append(
-                    f"ClusterID: {c.id} | Outlets({sig['source_count']}): {outlets_str} "
-                    f"| Sections: {sections_str} | Topic: {c.topic_summary}"
-                )
-            else:
-                clusters_input.append(
-                    f"ClusterID: {c.id} | Outlets(?): ? | Topic: {c.topic_summary} "
-                    f"(articles: {len(c.article_ids)})"
-                )
-
+        clusters_input, dropped = iter_selection_cluster_lines(
+            clusters,
+            articles_by_id=articles_by_id,
+            signal_config=signal_config,
+            drop_advertorials=drop_advertorials,
+            console=console,
+        )
         if console and dropped:
             console.print(f"  [yellow]Dropped {dropped} advertorial/branded cluster(s) before selection.[/yellow]")
 
@@ -497,35 +572,8 @@ class LLMClusterMaker:
         parser = PydanticOutputParser(pydantic_object=SelectionOutput)
         
         prompt = ChatPromptTemplate.from_messages([
-            ("system", "You are an expert Editor-in-Chief for a premium daily briefing. "
-                       "Your reader is an informed adult in Argentina who wants to understand what genuinely matters in the world and in their country. "
-                       "They value substance, consequence and analysis. They want FACTS, not opinions. They have ZERO interest in service/utility journalism, "
-                       "opinion/editorial content, filler or clickbait. Be a strict, discerning editor: relevance and impact for THIS reader come first."),
-            ("user", """Here is a list of news clusters (stories). Each line shows the ClusterID, how many distinct outlets cover it (Outlets(N) with their names), the URL sections, and a Topic summary.
-
-            Task:
-            1. Select UP TO {max_stories} stories total from the provided list. {max_stories} is a MAXIMUM, not a quota: only include a story if it is genuinely important and relevant for the reader. It is better to return fewer high-quality stories than to pad the briefing with weak ones. If fewer than {max_stories} stories are worthy, return only the worthy ones.
-            2. **Assign a Category**: For each selected story, assign it to one of the following categories based on its content: {categories_list}.
-            3. **Prioritize Interests**: Use the following interests map to decide what is important for each category:
-            {interests_json}
-
-            Editorial criteria — judge every story by these:
-            - **Multi-source consensus is the strongest importance signal**: a real, important event is independently reported by SEVERAL distinct outlets (high Outlets(N)). Treat single-outlet items (Outlets(1)) with strong skepticism — they are far more likely to be advertorials, PR, niche or filler. A single-outlet story must clear a high bar (genuinely major and hard news) to be selected.
-            - **REJECT advertorial / branded / PR content**: discard product launches and commercial announcements dressed as news ("empresa X lanzó/presentó el nuevo modelo Y"), car/gadget test-drives and reviews, price guides and "cuánto cuesta/sale" service pieces, branded content, publinotas and sponsored posts. Section hints like `autos`, `branded-content`, `publinota`, `moda`, `lifestyle`, `promociones` are red flags.
-            - **NO duplicate events**: if several clusters clearly cover the SAME underlying event, select only ONE — the best-sourced one (highest Outlets(N)) — and skip the rest. Do not fill the briefing with variations of the same story.
-            - **Facts, not opinion (applies to ALL categories)**: Select reporting on events and facts. REJECT opinion pieces, editorials, op-eds, columns, analysis whose value is the author's viewpoint, hot-takes and commentary. Report what happened, not what someone thinks about it.
-            - **Sports — only exceptional events (ALL categories)**: Include sports ONLY for truly exceptional events: World Cups, Copa Libertadores, finals and key results of national teams or top clubs in major international competitions, Grand Slam results, Olympics, world championships. REJECT local-league matches, minor leagues, routine fixtures and match chronicles without wider significance.
-            - **Impact & relevance**: Prefer stories with real significance and consequences for the reader. A story's importance is about WHAT happened and WHY it matters, not raw article count.
-            - **REJECT service / utility journalism**: discard "how-to" and "where/when" pieces — e.g. where or how to vote, electoral-roll lookups, how to do paperwork, schedules, holidays, payment calendars, step-by-step guides, "everything you need to know" explainers. For an election, the relevant story is the RESULT and its consequences, never the voting logistics.
-            - **REJECT filler**: celebrity gossip, soft human-interest with no wider significance, virals, curiosities, horoscopes, weather, clickbait listicles, and routine police-blotter items without national relevance.
-            - **Avoid niche-audience pieces** whose only value is to a small specific group (e.g. logistics for a diaspora in another country) — unless the underlying event has broad importance.
-            - For each selected story, your `reason` should state concisely why it matters for the reader.
-
-            Clusters:
-            {clusters_text}
-
-            {format_instructions}
-            """)
+            ("system", SELECTION_SYSTEM_PROMPT),
+            ("user", SELECTION_USER_PROMPT),
         ])
 
         invoke_input = {
