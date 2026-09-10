@@ -173,12 +173,13 @@ def test_density_rules_unchanged():
     assert "NO inventes encabezados de sección" in _SYSTEM_PROMPT
 
 
-def test_global_max_stories_is_44_and_select_uses_config(tmp_path, monkeypatch):
+def test_select_forwards_per_category_min_max_not_global_cap(tmp_path, monkeypatch):
     with open("config.yaml") as f:
         config = yaml.safe_load(f)
-    assert config["project"]["global_max_stories"] == 44
+    assert "global_max_stories" not in config["project"]
+    assert config["project"]["max_stories_per_category"] == 10
+    assert config["project"]["min_stories_per_category"] == 3
 
-    # select_stories reads this key and forwards it as the hard cap.
     import src.stages.select_stories as select_mod
 
     captured = {}
@@ -186,6 +187,7 @@ def test_global_max_stories_is_44_and_select_uses_config(tmp_path, monkeypatch):
     class _Curator:
         def select_top_stories(self, clusters, max_stories, *args, **kwargs):
             captured["max_stories"] = max_stories
+            captured["limits"] = kwargs.get("limits")
             return []
 
     monkeypatch.setattr(select_mod, "load_config", lambda: config)
@@ -196,12 +198,17 @@ def test_global_max_stories_is_44_and_select_uses_config(tmp_path, monkeypatch):
     clusters_path = tmp_path / "clusters.json"
     clusters_path.write_text("[]")
     select_mod.run_select(str(tmp_path))
-    assert captured["max_stories"] == 44
+    assert captured["limits"] is not None
+    assert captured["limits"].max_per_category == 10
+    assert captured["limits"].min_per_category == 3
+    # max_stories is only a loose prompt ceiling (cats × max), not an enforced trim.
+    assert captured["max_stories"] == captured["limits"].prompt_ceiling()
 
 
-def test_select_top_stories_hard_caps_to_max_stories():
-    """The selection stage still enforces global_max_stories in code."""
+def test_select_top_stories_hard_caps_per_category():
+    """The selection stage enforces max_stories_per_category in code."""
     from src.core.llm_cluster_maker import LLMClusterMaker, NewsCluster, SelectedStory
+    from src.core.selection_limits import SelectionLimits
 
     class _Overselect:
         selected_stories = [
@@ -220,10 +227,12 @@ def test_select_top_stories_hard_caps_to_max_stories():
     ]
     selected = maker.select_top_stories(
         clusters,
-        max_stories=44,
+        max_stories=80,
         interests_map={"argentina": "economía"},
+        limits=SelectionLimits(max_per_category=10, min_per_category=3),
     )
-    assert len(selected) == 44
+    assert len(selected) <= 10
+    assert all(s.category == "argentina" for s in selected)
 
 
 def test_split_into_chunks_keeps_category_headers_separate():

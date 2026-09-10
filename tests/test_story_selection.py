@@ -1,12 +1,21 @@
 """Unit tests for selection interests, prompts, and low-consequence signals."""
 
+from collections import Counter
+
 import yaml
 
 from src.core.llm_cluster_maker import (
     SELECTION_SYSTEM_PROMPT,
     SELECTION_USER_PROMPT,
     NewsCluster,
+    SelectedStory,
     iter_selection_cluster_lines,
+)
+from src.core.selection_limits import (
+    SelectionLimits,
+    enforce_selection,
+    infer_cluster_category,
+    load_selection_limits,
 )
 from src.core.story_signals import (
     SignalConfig,
@@ -37,6 +46,19 @@ def test_world_news_interests_reject_foreign_domestic_trivia():
     assert "guerras y conflictos armados" in world
     assert "resultados de elecciones importantes" in world
     assert "diplomacia entre potencias" in world
+
+
+def test_argentina_interests_reject_local_noise():
+    argentina = _interests()["argentina"]
+    assert "trivia doméstica extranjera" in argentina
+    assert "farándula" in argentina
+    assert "chimento" in argentina
+    assert "Gran Hermano" in argentina
+    assert "recetas" in argentina
+    assert "clima y pronósticos" in argentina
+    assert "policiales locales" in argentina
+    assert "transferencias" in argentina
+    assert "alto impacto nacional" in argentina
 
 
 def test_argentina_and_business_interests_reinforce_foreign_trivia_reject():
@@ -79,6 +101,16 @@ def test_selection_prompts_include_consequence_and_foreign_trivia_rules():
     assert "REJECT service / utility journalism" in combined
     assert "Sports — only exceptional events" in combined
     assert "Multi-source consensus" in combined
+    # Category assignment must not collapse into argentina.
+    assert "Diversify the briefing across the configured categories" in combined
+    assert "do not collapse everything into argentina" in combined
+    assert "Assign a Category by content affinity" in combined
+    assert "must NOT be labeled `argentina` just because the reader is Argentine" in combined
+    assert "Hard cap: at most {max_per_category} stories per category" in combined
+    assert "Soft floor: at least {min_per_category} per category when worthy clusters exist" in combined
+    assert "there is NO global story quota" in combined
+    assert "later categories must not be starved" in combined
+    assert "{category_order}" in combined
 
 
 def test_flags_singapore_pm_salary_raise():
@@ -207,3 +239,202 @@ def test_selection_cluster_line_flags_singapore_not_fed():
     # Topic-only path (no article join) still annotates.
     topic_only, _ = iter_selection_cluster_lines([singapore])
     assert "Flags: low_consequence (foreign official compensation)" in topic_only[0]
+
+
+CATEGORY_ORDER = [
+    "argentina",
+    "world_news",
+    "investigacion",
+    "technology",
+    "ciberseguridad",
+    "science",
+    "business",
+    "actividades",
+]
+
+DEFAULT_LIMITS = SelectionLimits(
+    max_per_category=10,
+    min_per_category=3,
+    category_order=CATEGORY_ORDER,
+)
+
+
+def _story(cluster_id: str, category: str) -> SelectedStory:
+    return SelectedStory(cluster_id=cluster_id, category=category, reason="test")
+
+
+def _cluster(cluster_id: str, article_id: int, topic: str = "tema") -> NewsCluster:
+    return NewsCluster(id=cluster_id, topic_summary=topic, article_ids=[article_id])
+
+
+def test_config_has_per_category_min_max_and_no_global_cap():
+    with open("config.yaml") as f:
+        config = yaml.safe_load(f)
+    project = config["project"]
+    assert "global_max_stories" not in project
+    assert "trim_first_categories" not in project
+    assert project["max_stories_per_category"] == 10
+    assert project["min_stories_per_category"] == 3
+    limits = load_selection_limits(config)
+    assert limits.max_per_category == 10
+    assert limits.min_per_category == 3
+    assert limits.cap_for("argentina") == 10
+    assert limits.floor_for("technology") == 3
+    assert limits.category_order == CATEGORY_ORDER
+
+
+def test_enforce_never_returns_more_than_10_per_category():
+    selected = []
+    clusters = []
+    articles = {}
+    aid = 1
+    for cat in ("argentina", "world_news", "technology", "science"):
+        for i in range(15):
+            cid = f"{cat[:3]}{i:02d}"
+            selected.append(_story(cid, cat))
+            clusters.append(_cluster(cid, aid, topic=cat))
+            articles[aid] = {"category": cat, "source": "Test", "title": cat}
+            aid += 1
+    out = enforce_selection(selected, clusters, limits=DEFAULT_LIMITS, articles_by_id=articles)
+    counts = Counter(s.category for s in out)
+    assert all(n <= 10 for n in counts.values()), counts
+    assert set(s.cluster_id for s in out).issubset({c.id for c in clusters})
+
+
+def test_enforce_caps_44_argentina_to_at_most_10():
+    """Incident harvest 20260910-063016: model returned 44 argentina stories."""
+    selected = [_story(f"{i:04d}", "argentina") for i in range(1, 45)]
+    clusters = [_cluster(f"{i:04d}", i, topic="chimento local") for i in range(1, 45)]
+    articles = {
+        i: {"category": "argentina", "source": "TN", "title": "Gran Hermano"}
+        for i in range(1, 45)
+    }
+    out = enforce_selection(selected, clusters, limits=DEFAULT_LIMITS, articles_by_id=articles)
+    assert Counter(s.category for s in out)["argentina"] <= 10
+    assert all(s.category == "argentina" for s in out)
+    # Highest-ranked (first) stories are the ones kept.
+    assert [s.cluster_id for s in out] == [f"{i:04d}" for i in range(1, 11)]
+
+
+def test_enforce_relabels_mislabeled_tech_then_caps_argentina():
+    """A tech cluster tagged argentina must not consume the argentina cap."""
+    selected = [
+        _story("0100", "argentina"),
+        *[_story(f"{i:04d}", "argentina") for i in range(1, 12)],
+    ]
+    clusters = [
+        _cluster("0100", 100, topic="Nvidia anuncia GPU"),
+        *[_cluster(f"{i:04d}", i, topic="macro") for i in range(1, 12)],
+    ]
+    articles = {
+        100: {"category": "technology", "source": "The Verge", "title": "Nvidia GPU"},
+        **{i: {"category": "argentina", "source": "TN", "title": "dólar"} for i in range(1, 12)},
+    }
+    out = enforce_selection(selected, clusters, limits=DEFAULT_LIMITS, articles_by_id=articles)
+    counts = Counter(s.category for s in out)
+    assert counts["technology"] == 1
+    assert counts["argentina"] == 10
+    assert next(s for s in out if s.cluster_id == "0100").category == "technology"
+
+
+def test_enforce_does_not_globally_trim_later_categories():
+    """10 stories in each of 5 categories must all survive — no global trim."""
+    selected = []
+    clusters = []
+    articles = {}
+    aid = 1
+    cats = ("argentina", "world_news", "technology", "science", "business")
+    for cat in cats:
+        for i in range(10):
+            cid = f"{cat[:2]}{i:02d}"
+            selected.append(_story(cid, cat))
+            clusters.append(_cluster(cid, aid, topic=cat))
+            articles[aid] = {"category": cat, "source": "Test", "title": cat}
+            aid += 1
+    out = enforce_selection(selected, clusters, limits=DEFAULT_LIMITS, articles_by_id=articles)
+    counts = Counter(s.category for s in out)
+    assert len(out) == 50
+    for cat in cats:
+        assert counts[cat] == 10, counts
+
+
+def test_enforce_fills_mins_when_worthy_leftovers_exist():
+    selected = [_story(f"{i:04d}", "argentina") for i in range(1, 4)]
+    clusters = [_cluster(f"{i:04d}", i, topic="macro") for i in range(1, 4)]
+    articles = {i: {"category": "argentina", "source": "TN", "title": "dólar"} for i in range(1, 4)}
+    leftovers = {
+        "world_news": (10, "Tregua en Kiev"),
+        "investigacion": (20, "ICIJ leak"),
+        "technology": (30, "Nvidia GPU"),
+        "ciberseguridad": (40, "CVE-2026-1 ransomware"),
+        "science": (50, "NASA hallazgo"),
+        "business": (60, "Fed sube tasas"),
+        "actividades": (70, "Recital en Niceto"),
+    }
+    for cat, (base, topic) in leftovers.items():
+        for offset in range(3):
+            aid = base + offset
+            cid = f"{aid:04d}"
+            clusters.append(_cluster(cid, aid, topic=f"{topic} {offset}"))
+            articles[aid] = {"category": cat, "source": "Outlet", "title": topic}
+    out = enforce_selection(selected, clusters, limits=DEFAULT_LIMITS, articles_by_id=articles)
+    counts = Counter(s.category for s in out)
+    for cat in CATEGORY_ORDER:
+        assert counts[cat] >= 3, (cat, counts)
+        assert counts[cat] <= 10
+    assert set(s.cluster_id for s in out).issubset({c.id for c in clusters})
+
+
+def test_enforce_min_does_not_invent_or_pad_with_junk():
+    selected = [_story("0001", "argentina")]
+    clusters = [
+        _cluster("0001", 1, topic="macro"),
+        _cluster("0200", 200, topic="CVE ransomware"),
+        NewsCluster(
+            id="0201",
+            topic_summary="publinota antivirus",
+            article_ids=[201],
+        ),
+        _cluster("0202", 202, topic="Singapore PM salary raise"),
+    ]
+    articles = {
+        1: {"category": "argentina", "source": "TN", "title": "dólar", "url": "https://tn.com.ar/n"},
+        200: {
+            "category": "ciberseguridad",
+            "source": "Krebs",
+            "title": "CVE ransomware",
+            "url": "https://krebsonsecurity.com/cve",
+        },
+        201: {
+            "category": "ciberseguridad",
+            "source": "Brand",
+            "title": "publinota antivirus",
+            "url": "https://example.com/branded-content/av",
+        },
+        202: {
+            "category": "ciberseguridad",
+            "source": "BBC",
+            "title": "Singapore PM to get salary raise",
+            "url": "https://www.bbc.com/news/world-asia-123",
+            "summary": "The prime minister will receive a pay rise after a review.",
+        },
+    }
+    out = enforce_selection(selected, clusters, limits=DEFAULT_LIMITS, articles_by_id=articles)
+    cyber_ids = [s.cluster_id for s in out if s.category == "ciberseguridad"]
+    assert cyber_ids == ["0200"]
+    assert "0201" not in {s.cluster_id for s in out}
+    assert "0202" not in {s.cluster_id for s in out}
+    # argentina has only 1 worthy selected cluster and no leftovers — do not invent.
+    assert Counter(s.category for s in out)["argentina"] == 1
+
+
+def test_infer_cluster_category_uses_harvest_majority():
+    cluster = _cluster("0001", 1)
+    cluster.article_ids = [1, 2, 3]
+    articles = {
+        1: {"category": "technology"},
+        2: {"category": "technology"},
+        3: {"category": "argentina"},
+    }
+    assert infer_cluster_category(cluster, articles) == "technology"
+    assert infer_cluster_category(cluster, {}) is None

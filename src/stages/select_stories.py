@@ -2,6 +2,7 @@ import argparse
 import os
 import json
 import logging
+from collections import Counter
 from dotenv import load_dotenv
 
 from rich.console import Console
@@ -10,6 +11,7 @@ from rich.panel import Panel
 from src.core.llm_cluster_maker import LLMClusterMaker, load_all_articles
 from src.core.harvest_utils import load_config
 from src.core.llm_cluster_maker import NewsCluster
+from src.core.selection_limits import load_selection_limits
 from src.core.story_signals import SignalConfig
 
 logger = logging.getLogger("news_briefing")
@@ -52,9 +54,8 @@ def run_select(target_dir: str = None):
         return None
 
     config = load_config()
-    project_config = config.get("project", {})
     categories_config = config.get("categories", {})
-    global_max_stories = project_config.get("global_max_stories", 25)
+    limits = load_selection_limits(config)
 
     # Build Interests Map
     interests_map = {}
@@ -75,17 +76,23 @@ def run_select(target_dir: str = None):
 
     # 3. Select Globally
     console.rule("[bold cyan]Step 3: Selecting Top Stories[/bold cyan]")
-    console.print(f"Selecting top {global_max_stories} stories based on interests...")
+    console.print(
+        f"Selecting stories "
+        f"(≥{limits.min_per_category} / ≤{limits.max_per_category} per category; no global cap)..."
+    )
 
     selected_stories = curator.select_top_stories(
         clusters,
-        global_max_stories,
+        limits.prompt_ceiling(),
         interests_map,
         articles_by_id=articles_by_id,
         signal_config=signal_config,
         console=console,
+        limits=limits,
     )
-    console.print(f"Selected {len(selected_stories)} stories for the briefing.")
+    hist = Counter(s.category for s in selected_stories)
+    hist_txt = ", ".join(f"{k}={v}" for k, v in hist.items()) or "none"
+    console.print(f"Selected {len(selected_stories)} stories for the briefing ({hist_txt}).")
     
     # Save the intermediate state
     output_path = os.path.join(target_dir, "selections.json")

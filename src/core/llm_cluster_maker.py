@@ -55,14 +55,21 @@ SELECTION_SYSTEM_PROMPT = (
     "Your reader is an informed adult in Argentina (tech/finance) who wants to understand what genuinely matters in the world and in their country. "
     "They value substance, consequence and analysis. They want FACTS, not opinions. They have ZERO interest in service/utility journalism, "
     "opinion/editorial content, filler or clickbait. Be a strict, discerning editor: relevance and impact for THIS reader come first. "
-    "Apply a consequence test: if a story cannot explain why it matters to this Argentine reader, to Argentina, or to the world order/markets they follow, it does not belong in the briefing."
+    "Apply a consequence test: if a story cannot explain why it matters to this Argentine reader, to Argentina, or to the world order/markets they follow, it does not belong in the briefing. "
+    "Diversify the briefing across the configured categories; do not collapse everything into argentina."
 )
 
 SELECTION_USER_PROMPT = """Here is a list of news clusters (stories). Each line shows the ClusterID, how many distinct outlets cover it (Outlets(N) with their names), the URL sections, optional Flags (e.g. low_consequence), and a Topic summary.
 
             Task:
-            1. Select UP TO {max_stories} stories total from the provided list. {max_stories} is a MAXIMUM, not a quota: only include a story if it is genuinely important and relevant for the reader. It is better to return fewer high-quality stories than to pad the briefing with weak ones. If fewer than {max_stories} stories are worthy, return only the worthy ones.
-            2. **Assign a Category**: For each selected story, assign it to one of the following categories based on its content: {categories_list}.
+            1. **Per-category bounds (there is NO global story quota)**: walk {category_order} and select stories in every category that has worthy clusters. Target at least {min_per_category} stories per category when worthy clusters exist; hard cap at most {max_per_category} per category. Do not pad a category with junk just to hit the minimum. Do NOT dump everything into `argentina` to hit a total — later categories must not be starved.
+            2. **Assign a Category by content affinity**: For each selected story, assign it to one of {categories_list} based on which interests_map key the CONTENT matches — not the reader's nationality, not the outlet's country.
+               - Briefing category order: {category_order}.
+               - **Diversify across those categories.** Do NOT dump the briefing into `argentina`.
+               - World / technology / ciberseguridad / science / business / investigacion stories must NOT be labeled `argentina` just because the reader is Argentine or an Argentine outlet also covered them.
+               - `argentina` is ONLY for high-impact national Argentine news (macro, hard politics, consequential justice). Farándula, reality TV, recetas, clima, policiales locales and chimento do not qualify.
+               - Hard cap: at most {max_per_category} stories per category.
+               - Soft floor: at least {min_per_category} per category when worthy clusters exist.
             3. **Prioritize Interests**: Use the following interests map to decide what is important for each category:
             {interests_json}
 
@@ -542,6 +549,7 @@ class LLMClusterMaker:
         signal_config=None,
         drop_advertorials: bool = True,
         console: Optional["RichConsole"] = None,
+        limits=None,
     ) -> List[SelectedStory]:
         """Selects the top N most important stories from the clusters, based on interests.
 
@@ -552,6 +560,11 @@ class LLMClusterMaker:
         LLM ever sees them (when `drop_advertorials`). Remaining clusters are
         annotated with outlet count and optional Flags so the model can prefer
         corroborated stories and skip near-duplicate or low-consequence events.
+
+        After the LLM returns, ``enforce_selection`` hard-caps per category
+        and fills category mins from leftover harvest-category clusters.
+        There is no global trim. Prompts alone are not trusted (models have
+        collapsed everything into ``argentina``).
         """
         if not clusters:
             return []
@@ -576,33 +589,61 @@ class LLMClusterMaker:
             ("user", SELECTION_USER_PROMPT),
         ])
 
+        from src.core.selection_limits import SelectionLimits, enforce_selection, infer_cluster_category
+
+        effective = limits or SelectionLimits(
+            category_order=list(interests_map.keys()),
+        )
         invoke_input = {
-            "max_stories": max_stories,
             "categories_list": list(interests_map.keys()),
+            "category_order": ", ".join(effective.category_order or list(interests_map.keys())),
+            "max_per_category": effective.max_per_category,
+            "min_per_category": effective.min_per_category,
             "interests_json": interests_json,
             "clusters_text": clusters_text,
             "format_instructions": parser.get_format_instructions(),
         }
 
         try:
-            logger.info(f"Selecting top {max_stories} stories from {len(clusters)} clusters...")
+            logger.info(
+                f"Selecting stories from {len(clusters)} clusters "
+                f"(min {effective.min_per_category} / max {effective.max_per_category} per category)..."
+            )
             result = self._pool.invoke(
                 lambda p: (prompt | p.llm | parser).invoke(invoke_input),
                 error_prefix="Story selection: ",
             )
-            # Enforce the cap in code: some models over-select and ignore the
-            # "UP TO {max_stories}" instruction. Keep the first N (the model is
-            # asked to return them ordered by importance).
             selected = result.selected_stories
-            if len(selected) > max_stories:
-                logger.info(f"Model returned {len(selected)} stories; capping to {max_stories}.")
-                selected = selected[:max_stories]
+            selected = enforce_selection(
+                selected,
+                clusters,
+                limits=effective,
+                articles_by_id=articles_by_id,
+                signal_config=signal_config,
+            )
+            hist = {}
+            for s in selected:
+                hist[s.category] = hist.get(s.category, 0) + 1
+            logger.info(f"Selection after caps/mins: n={len(selected)} {hist}")
             return selected
         except Exception as e:
             logger.error(f"Selection failed: {e}")
             sorted_clusters = sorted(clusters, key=lambda x: len(x.article_ids), reverse=True)
-            # Fallback: return top N by size assigned to 'general' (all providers exhausted)
-            return [SelectedStory(cluster_id=c.id, category="general", reason="Fallback") for c in sorted_clusters[:max_stories]]
+            fallback = [
+                SelectedStory(
+                    cluster_id=c.id,
+                    category=infer_cluster_category(c, articles_by_id) or "general",
+                    reason="Fallback",
+                )
+                for c in sorted_clusters
+            ]
+            return enforce_selection(
+                fallback,
+                clusters,
+                limits=effective,
+                articles_by_id=articles_by_id,
+                signal_config=signal_config,
+            )
 
     def get_articles_for_cluster(self, cluster: NewsCluster, all_articles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Helper to retrieve full article objects for a cluster."""

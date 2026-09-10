@@ -1,6 +1,14 @@
 project:
   language: "Español Rioplatense"
-  global_max_stories: 44 # Total stories in the briefing (~+1–2 per category)
+  # No global_max_stories — a global trim starved later categories. The only
+  # size bounds are per-category (min target when worthy clusters exist, hard max).
+  max_stories_per_category: 10  # Hard cap per category, enforced in code after the LLM
+  min_stories_per_category: 3   # Target when leftover worthy clusters exist; never pad with junk
+  # Optional per-category overrides (fall back to the defaults above).
+  # max_stories_per_category_overrides:
+  #   argentina: 10
+  # min_stories_per_category_overrides:
+  #   technology: 3
   category_order: ["argentina", "world_news", "investigacion", "technology", "ciberseguridad", "science", "business", "actividades"]
   # Perfil del lector: se inyecta en el prompt de redacción para calibrar qué
   # dar por sabido y qué explicar. Editá esto para cambiar el tono/las asunciones.
@@ -43,7 +51,7 @@ weather:
 categories:
   argentina:
     display_name: "Argentina"
-    interests: "Noticias de impacto nacional para un lector argentino informado: economía (inflación, dólar, política monetaria y fiscal, paritarias, actividad), política (Gobierno, Congreso, justicia, provincias, elecciones argentinas y sus resultados/implicancias), sociedad, cultura y geopolítica con peso real en el país. En deportes, SOLO eventos excepcionales: Mundiales, Copa Libertadores, finales y resultados clave de selecciones nacionales o clubes argentinos en competencias internacionales importantes, resultados en Grand Slams, Juegos Olímpicos, campeonatos del mundo. Descartar partidos de liga local, ligas menores, fechas de rutina y crónicas de partidos sin trascendencia. IGNORAR: periodismo de servicio y contenido utilitario (dónde/cómo votar, padrón electoral, cómo hacer trámites, horarios, feriados, guías paso a paso, calendarios de pago, 'todo lo que tenés que saber'), policiales de rutina y crónica roja sin relevancia nacional, farándula y espectáculos, horóscopos, clima, listas tipo clickbait, resultados de liga menores y crónicas de partidos sin trascendencia, y trivia doméstica extranjera sin consecuencia para Argentina (sueldos o beneficios de funcionarios de otros países, política municipal foránea, nombramientos burocráticos rutinarios en el exterior)."
+    interests: "SOLO noticias de alto impacto nacional: macroeconomía (inflación, dólar, política monetaria y fiscal, paritarias, actividad), política de peso (Gobierno, Congreso, elecciones y sus implicancias), y justicia o instituciones cuando el hecho es estructural — no crónica judicial menor. En deportes, SOLO eventos excepcionales: Mundiales, Copa Libertadores, finales y resultados clave de selecciones nacionales o clubes argentinos en competencias internacionales importantes, Grand Slams, Juegos Olímpicos, campeonatos del mundo. Descartar partidos de liga local, ligas menores, fechas de rutina, crónicas de partidos y transferencias/fichajes de rutina. IGNORAR y RECHAZAR: farándula, chimento, espectáculos y celebrities; reality TV (Gran Hermano y similares); recetas y gastronomía de lifestyle; clima y pronósticos meteorológicos; policiales locales y crónica roja sin relevancia nacional; periodismo de servicio y contenido utilitario (dónde/cómo votar, padrón electoral, cómo hacer trámites, horarios, feriados, guías paso a paso, calendarios de pago, 'todo lo que tenés que saber'); horóscopos; listas tipo clickbait; y trivia doméstica extranjera sin consecuencia para Argentina (sueldos o beneficios de funcionarios de otros países, política municipal foránea, nombramientos burocráticos rutinarios en el exterior)."
     feeds:
       - {name: "TN", rss: "https://tn.com.ar/rss.xml", web: "https://tn.com.ar"}
       - {name: "La Nacion", rss: "https://www.lanacion.com.ar/arc/outboundfeeds/rss/?outputType=xml"}
