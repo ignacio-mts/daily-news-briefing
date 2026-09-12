@@ -14,14 +14,18 @@ logger = logging.getLogger("news_briefing")
 
 _OUTRO = "Este fue el Estado de las cosas, hasta la próxima edición."
 
+# Hard cap: long story blocks degrade TTS and blow the short-format briefing.
+MAX_PARAGRAPHS_PER_STORY = 3
+
 # Shared density / style rules. Do not loosen the 2–3 sentence / paper /
 # actividades constraints — they are the product voice of the briefing.
+# The 3-paragraph ceiling is a HARD limit (prompt + post-process).
 _STORY_DENSITY_RULES = """\
 - Antes de cada noticia, poné una línea titular oral corta que anticipe el tema — máximo ocho palabras, como si fuera el zócalo de un noticiero. Ejemplos: "Inflación de febrero." / "Milei en Madrid." / "Nvidia apuesta a la IA abierta." Esa línea va sola, seguida de una pausa implícita (punto y aparte), y después el desarrollo.
 - Justo después del titular oral y antes del desarrollo, atribuí la fuente con una frase corta que mencione los medios que reportaron la noticia. Usá fórmulas variadas para no repetir siempre la misma: "Según Infobae y Página 12,", "Reportan Clarín y La Nación,", "Lo informan TN, Ámbito y Perfil,", "De acuerdo a Reuters,". Si hay un solo medio, citalo igual ("Según Infobae,"). Si hay más de tres medios, mencioná los dos o tres más relevantes y cerrá con "entre otros". Esta atribución va integrada con la oración del desarrollo, no en una línea aparte.
 - Sin filler ("acá te contamos", "seguí con nosotros", "como siempre"): cada oración tiene que aportar información.
 - {reader_profile_rule}
-- Extensión por noticia: dos a tres oraciones que capturen el hecho central, el contexto relevante y la consecuencia. Tratá a todas las historias con la misma profundidad — si pasaron el filtro de selección, merecen el mismo espacio. Excepciones por tipo de contenido (no por importancia):
+- HARD LIMIT de extensión por noticia: 3 párrafos cortos como mucho (incluido el titular oral). Sin descripciones largas y sin un cuarto párrafo. Dos razones: formato corto del briefing y la voz TTS se degrada en audios largos. Preferí dos a tres oraciones que capturen el hecho central, el contexto relevante y la consecuencia. Tratá a todas las historias con la misma profundidad — si pasaron el filtro de selección, merecen el mismo espacio. Excepciones por tipo de contenido (no por importancia):
   * **Papers científicos** (de fuentes como Nature, The Lancet, NEJM, HuggingFace Papers, Nature Medicine): una sola oración con título, autor o institución principal y el aporte central. No desarrolles.
   * **Recomendaciones de actividades** (de fuentes como MalevaMag, Time Out, Indie Hoy): dos oraciones que mencionen el evento, lugar y fecha si está disponible. Sumá siempre la fuente.
 - Voseo natural pero sobrio. El tono es el de un corresponsal, no el de un animador.
@@ -36,6 +40,8 @@ Reglas estrictas:
 """ + _STORY_DENSITY_RULES
 
 _USER_TEMPLATE = """Convertí estas noticias en un guión de audio conciso en español rioplatense. Solo las noticias, sin nombre de categoría.
+
+HARD LIMIT: cada noticia = 3 párrafos cortos como mucho (titular oral + desarrollo). Sin descripciones largas. El audio TTS se degrada si el bloque es largo.
 
 {news_content}
 
@@ -215,6 +221,109 @@ def _strip_category_headers(script: str, display_names: Iterable[str]) -> str:
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 
+_ATTRIBUTION_STARTS = (
+    "según ",
+    "reportan ",
+    "lo informan ",
+    "de acuerdo ",
+    "informa ",
+)
+
+
+def split_paragraphs(text: str) -> List[str]:
+    """Split script copy on blank lines, dropping empty blocks."""
+    return [p.strip() for p in re.split(r"\n\n+", (text or "").strip()) if p.strip()]
+
+
+def count_paragraphs(text: str) -> int:
+    """Count non-empty paragraphs separated by blank lines."""
+    return len(split_paragraphs(text))
+
+
+def _starts_with_attribution(para: str) -> bool:
+    return (para or "").strip().lower().startswith(_ATTRIBUTION_STARTS)
+
+
+def _is_oral_headline(para: str) -> bool:
+    """True for a short standalone oral headline (≤8 words), not an attribution line."""
+    s = (para or "").strip()
+    if not s or "\n" in s:
+        return False
+    if _starts_with_attribution(s):
+        return False
+    words = s.split()
+    return len(words) <= 8 and len(s) <= 100
+
+
+def _is_story_start(para: str, next_para: str | None) -> bool:
+    """A new story is a short titular immediately followed by a source attribution.
+
+    Short body sentences ("El Gobierno evalúa la respuesta.") must not start a
+    new story, or extra paragraphs would survive the 3-paragraph cap.
+    """
+    if not _is_oral_headline(para):
+        return False
+    # A trailing short line is leftover body, not a new story. A real story
+    # opener is a titular immediately followed by a source attribution.
+    if next_para is None:
+        return False
+    return _starts_with_attribution(next_para)
+
+
+def cap_story_paragraphs(
+    text: str,
+    max_paragraphs: int = MAX_PARAGRAPHS_PER_STORY,
+) -> str:
+    """Truncate a single story block to at most `max_paragraphs` paragraphs."""
+    paras = split_paragraphs(text)
+    if not paras:
+        return ""
+    return "\n\n".join(paras[:max_paragraphs])
+
+
+def iter_story_paragraph_groups(body: str) -> List[List[str]]:
+    """Group a category body into stories (titular + attribution starts a story)."""
+    paras = split_paragraphs(body)
+    if not paras:
+        return []
+    starts = [
+        i
+        for i, para in enumerate(paras)
+        if _is_story_start(para, paras[i + 1] if i + 1 < len(paras) else None)
+    ]
+    if not starts:
+        return [paras]
+    groups: List[List[str]] = []
+    for idx, start in enumerate(starts):
+        end = starts[idx + 1] if idx + 1 < len(starts) else len(paras)
+        groups.append(paras[start:end])
+    if starts[0] > 0:
+        groups[0] = paras[: starts[0]] + groups[0]
+    return groups
+
+
+def cap_category_story_paragraphs(
+    body: str,
+    max_paragraphs: int = MAX_PARAGRAPHS_PER_STORY,
+) -> str:
+    """Cap each detected story in a category block to `max_paragraphs`.
+
+    Stories are split on short oral headlines (the format the writer prompt
+    requires). If no headlines are found, leave the block intact rather than
+    treating the whole category as one story and dropping later items.
+    """
+    groups = iter_story_paragraph_groups(body)
+    if not groups:
+        return ""
+    only_group = groups[0]
+    if len(groups) == 1 and not (only_group and _is_oral_headline(only_group[0])):
+        return "\n\n".join(split_paragraphs(body))
+    capped: List[str] = []
+    for group in groups:
+        capped.extend(group[:max_paragraphs])
+    return "\n\n".join(capped)
+
+
 def _format_items_for_prompt(items: List[Dict[str, Any]]) -> str:
     news_parts: List[str] = []
     for i, item in enumerate(items, 1):
@@ -390,7 +499,7 @@ class RadioScriptWriter:
             if kind == "weather":
                 weather_copy = cleaned
             else:
-                stories_by_cat[key] = cleaned
+                stories_by_cat[key] = cap_category_story_paragraphs(cleaned)
 
         category_blocks: List[Tuple[str, str]] = []
         for key in ordered_keys:

@@ -59,6 +59,27 @@ def test_argentina_interests_reject_local_noise():
     assert "policiales locales" in argentina
     assert "transferencias" in argentina
     assert "alto impacto nacional" in argentina
+    # Sports: only exceptional events; HARD reject league football / star filler.
+    assert "HARD REJECT" in argentina
+    assert "Mundiales" in argentina
+    assert "Libertadores" in argentina
+    assert "liga local" in argentina
+    assert "Champions" in argentina
+    assert "Messi" in argentina
+    assert "CR7" in argentina
+    assert "rumores de transferencias" in argentina
+    assert "Liga Profesional" in argentina
+
+
+def test_world_news_interests_reject_league_football():
+    world = _interests()["world_news"]
+    assert "mismas reglas DURAS" in world
+    assert "fútbol de liga" in world
+    assert "Champions" in world
+    assert "Messi" in world
+    assert "CR7" in world
+    assert "transferencias" in world
+    assert "Mundiales" in world
 
 
 def test_argentina_and_business_interests_reinforce_foreign_trivia_reject():
@@ -100,6 +121,12 @@ def test_selection_prompts_include_consequence_and_foreign_trivia_rules():
     assert "REJECT advertorial" in combined
     assert "REJECT service / utility journalism" in combined
     assert "Sports — only exceptional events" in combined
+    assert "HARD REJECT league football" in combined
+    assert "Champions League routine summaries" in combined
+    assert "transfer rumors" in combined
+    assert "Messi/CR7" in combined
+    assert "liga local" in combined
+    assert "sports noise" in combined
     assert "Multi-source consensus" in combined
     # Category assignment must not collapse into argentina.
     assert "Diversify the briefing across the configured categories" in combined

@@ -6,12 +6,41 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import PydanticOutputParser
 
 from src.core.provider_pool import build_provider_pool
+from src.core.radio_script_writer import (
+    MAX_PARAGRAPHS_PER_STORY,
+    cap_story_paragraphs,
+)
 
 logger = logging.getLogger("news_briefing")
 
+# Hard limit shared with the radio writer: short format + TTS degrades on long audio.
+EDITOR_SUMMARY_RULE = (
+    "MAX 3 short paragraphs per story (3 párrafos cortos como mucho). "
+    "Hard limit — no long descriptions, no fourth paragraph. "
+    "Prefer two to three sentences that capture the fact, the non-obvious "
+    "context, and the consequence."
+)
+
+EDITOR_SYSTEM_PROMPT = """You are an expert News Editor for a premium daily briefing.
+            Your goal is to write a concise, objective, and high-quality summary of a news story based on multiple sources.
+            The language of the briefing MUST be **{language}**.
+
+            Guidelines:
+            1. **Title**: Professional, descriptive, non-clickbait. Clear and matter-of-fact. In {language}.
+            2. **Summary**: {summary_rule} Synthesize facts. Avoid "According to...", just state the facts unless attribution is critical for an opinion. Write in {language}.
+            3. **Tone**: Objective, serious, informative. No "Ragebait" or emotional manipulation. Use a engaging but formal news tone.
+            4. **Sources**: List the names of the sources you used.
+            {reader_profile_block}"""
+
+
 class BriefingItem(BaseModel):
     title: str = Field(description="A clear, objective, non-clickbait headline for the story")
-    summary: str = Field(description="A 2-paragraph summary of the story, synthesizing facts from all sources")
+    summary: str = Field(
+        description=(
+            "MAX 3 short paragraphs (3 párrafos cortos como mucho). "
+            "Hard limit. Synthesize facts from all sources; no long descriptions."
+        )
+    )
     sources: List[str] = Field(description="List of source names used (e.g., ['La Nacion', 'Clarín'])")
     urls: List[str] = Field(description="List of URLs corresponding to the sources")
 
@@ -41,21 +70,12 @@ class LLMEditor:
         context_text = "\n".join(context_parts)
 
         prompt = ChatPromptTemplate.from_messages([
-            ("system", """You are an expert News Editor for a premium daily briefing.
-            Your goal is to write a concise, objective, and high-quality summary of a news story based on multiple sources.
-            The language of the briefing MUST be **{language}**.
-
-            Guidelines:
-            1. **Title**: Professional, descriptive, non-clickbait. Clear and matter-of-fact. In {language}.
-            2. **Summary**: Detailed and comprehensive summary. Do not limit yourself to 2 paragraphs if more are needed to explain the context. Synthesize facts. Avoid "According to...", just state the facts unless attribution is critical for an opinion. Write in {language}.
-            3. **Tone**: Objective, serious, informative. No "Ragebait" or emotional manipulation. Use a engaging but formal news tone.
-            4. **Sources**: List the names of the sources you used.
-            {reader_profile_block}"""),
+            ("system", EDITOR_SYSTEM_PROMPT),
             ("user", """Here are the source articles for this story:
 
             {context_text}
 
-            Write the briefing item in {language}.
+            Write the briefing item in {language}. HARD LIMIT: 3 párrafos cortos como mucho, no long descriptions.
             """)
         ])
 
@@ -71,6 +91,7 @@ class LLMEditor:
             "context_text": context_text,
             "language": language,
             "reader_profile_block": reader_profile_block,
+            "summary_rule": EDITOR_SUMMARY_RULE,
         }
 
         logger.info(f"Writing story from {len(articles)} sources...")
@@ -86,5 +107,8 @@ class LLMEditor:
 
         result.sources = list(unique_sources.keys())
         result.urls = list(unique_sources.values())
+        result.summary = cap_story_paragraphs(
+            result.summary, max_paragraphs=MAX_PARAGRAPHS_PER_STORY
+        )
 
         return result

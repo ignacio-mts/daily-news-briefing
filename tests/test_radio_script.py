@@ -5,15 +5,21 @@ from unittest.mock import MagicMock
 import yaml
 
 from src.core.audio_maker import AudioMaker
+from src.core.llm_editor import EDITOR_SUMMARY_RULE, EDITOR_SYSTEM_PROMPT, BriefingItem
 from src.core.radio_script_writer import (
+    MAX_PARAGRAPHS_PER_STORY,
     _OUTRO,
     _STORY_DENSITY_RULES,
     _SYSTEM_PROMPT,
+    _USER_TEMPLATE,
     RadioScriptWriter,
     _ordered_category_keys,
     _spoken_category_header,
     _strip_category_headers,
     assemble_radio_script,
+    cap_category_story_paragraphs,
+    cap_story_paragraphs,
+    count_paragraphs,
 )
 
 
@@ -169,8 +175,105 @@ def test_density_rules_unchanged():
     assert "Recomendaciones de actividades" in _STORY_DENSITY_RULES
     assert "una sola oración" in _STORY_DENSITY_RULES
     assert "dos oraciones que mencionen el evento" in _STORY_DENSITY_RULES
+    # Hard cap: 3 short paragraphs per story (prompt + post-process).
+    assert "3 párrafos cortos como mucho" in _STORY_DENSITY_RULES
+    assert "3 párrafos cortos como mucho" in _SYSTEM_PROMPT
+    assert "3 párrafos cortos como mucho" in _USER_TEMPLATE
+    assert "Sin descripciones largas" in _STORY_DENSITY_RULES
+    assert "Sin descripciones largas" in _USER_TEMPLATE
+    assert MAX_PARAGRAPHS_PER_STORY == 3
     # Model is told not to invent section headers — code injects them.
     assert "NO inventes encabezados de sección" in _SYSTEM_PROMPT
+
+
+def test_count_paragraphs_and_cap_story_helper():
+    short = "Titular.\n\nSegún Infobae, pasó esto.\n\nLa consecuencia es X."
+    assert count_paragraphs(short) == 3
+    assert count_paragraphs("") == 0
+    assert count_paragraphs("un solo párrafo") == 1
+
+    long_story = (
+        "Titular oral.\n\n"
+        "Según Infobae, el hecho central.\n\n"
+        "El contexto no obvio.\n\n"
+        "Un cuarto párrafo que sobra.\n\n"
+        "Un quinto párrafo todavía más largo."
+    )
+    assert count_paragraphs(long_story) == 5
+    capped = cap_story_paragraphs(long_story)
+    assert count_paragraphs(capped) == 3
+    assert count_paragraphs(capped) <= MAX_PARAGRAPHS_PER_STORY
+    assert "cuarto párrafo" not in capped
+    assert "quinto párrafo" not in capped
+    assert capped.startswith("Titular oral.")
+
+
+def test_cap_category_keeps_later_stories_and_trims_overlong():
+    body = (
+        "Inflación de febrero.\n\n"
+        "Según Infobae, el índice trepó.\n\n"
+        "El Gobierno evalúa la respuesta.\n\n"
+        "Un cuarto párrafo de relleno que debe cortarse.\n\n"
+        "Tregua en Kiev.\n\n"
+        "De acuerdo a Reuters, las partes firmaron."
+    )
+    capped = cap_category_story_paragraphs(body)
+    assert "cuarto párrafo" not in capped
+    assert "Tregua en Kiev." in capped
+    assert "De acuerdo a Reuters" in capped
+    # Each story ≤3 paragraphs: 3 (first) + 2 (second).
+    assert count_paragraphs(capped) == 5
+    first, _, rest = capped.partition("Tregua en Kiev.")
+    assert count_paragraphs(first) <= 3
+    assert count_paragraphs("Tregua en Kiev." + rest) <= 3
+
+
+def test_cap_category_does_not_drop_headline_free_items():
+    """Without oral headlines, do not treat the whole category as one story."""
+    body = (
+        "Según Infobae, la inflación trepó al tres coma nueve.\n\n"
+        "De acuerdo a Reuters, las partes firmaron un alto el fuego.\n\n"
+        "Lo informan The Verge, Nvidia anunció un nuevo acelerador.\n\n"
+        "Reportan Nature, el paper describe una nueva técnica.\n\n"
+        "Según Time Out, hay un recital el viernes en Niceto."
+    )
+    assert cap_category_story_paragraphs(body) == body
+
+
+def test_write_script_caps_overlong_story_to_three_paragraphs(monkeypatch):
+    monkeypatch.setattr(
+        "src.core.radio_script_writer.recommended_max_workers",
+        lambda default=4, cap=8: 1,
+    )
+
+    class _LongPool:
+        def invoke(self, fn, error_prefix=""):
+            return (
+                "Inflación de febrero.\n\n"
+                "Según Infobae, el índice trepó al tres coma nueve por ciento.\n\n"
+                "El Gobierno evalúa la respuesta ante el mercado.\n\n"
+                "Los analistas discuten un cuarto párrafo que no debería quedar.\n\n"
+                "Ni un quinto párrafo de relleno histórico."
+            )
+
+    writer = RadioScriptWriter(pool=_LongPool())
+    script = writer.write_script(
+        {"argentina": [_item("Inflación de febrero", "El índice trepó.")]},
+        category_display_names=DISPLAY,
+        folder_name="20260313-103500",
+        category_order=CATEGORY_ORDER,
+    )
+    after_header = script.split("Argentina.", 1)[1]
+    story = after_header.split(_OUTRO, 1)[0]
+    assert count_paragraphs(story) <= 3, script
+    assert "cuarto párrafo" not in script
+    assert "quinto párrafo" not in script
+
+
+def test_editor_prompts_enforce_three_short_paragraphs():
+    assert "3 párrafos cortos como mucho" in EDITOR_SUMMARY_RULE
+    assert "{summary_rule}" in EDITOR_SYSTEM_PROMPT
+    assert "3 párrafos cortos como mucho" in BriefingItem.model_fields["summary"].description
 
 
 def test_select_forwards_per_category_min_max_not_global_cap(tmp_path, monkeypatch):
