@@ -15,8 +15,8 @@ logger = logging.getLogger("news_briefing")
 
 # Hard limit shared with the radio writer: short format + TTS degrades on long audio.
 EDITOR_SUMMARY_RULE = (
-    "MAX 3 short paragraphs per story (3 párrafos cortos como mucho). "
-    "Hard limit — no long descriptions, no fourth paragraph. "
+    "MAX 2 short paragraphs per story (2 párrafos cortos como mucho, ~70–90 words). "
+    "Hard limit — no long descriptions, no third paragraph. "
     "Prefer two to three sentences that capture the fact, the non-obvious "
     "context, and the consequence."
 )
@@ -37,7 +37,7 @@ class BriefingItem(BaseModel):
     title: str = Field(description="A clear, objective, non-clickbait headline for the story")
     summary: str = Field(
         description=(
-            "MAX 3 short paragraphs (3 párrafos cortos como mucho). "
+            "MAX 2 short paragraphs (2 párrafos cortos como mucho, ~70–90 words). "
             "Hard limit. Synthesize facts from all sources; no long descriptions."
         )
     )
@@ -75,7 +75,7 @@ class LLMEditor:
 
             {context_text}
 
-            Write the briefing item in {language}. HARD LIMIT: 3 párrafos cortos como mucho, no long descriptions.
+            Write the briefing item in {language}. HARD LIMIT: 2 párrafos cortos como mucho (~70–90 words), no long descriptions.
             """)
         ])
 

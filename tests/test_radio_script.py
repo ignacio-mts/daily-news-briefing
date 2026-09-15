@@ -175,13 +175,15 @@ def test_density_rules_unchanged():
     assert "Recomendaciones de actividades" in _STORY_DENSITY_RULES
     assert "una sola oración" in _STORY_DENSITY_RULES
     assert "dos oraciones que mencionen el evento" in _STORY_DENSITY_RULES
-    # Hard cap: 3 short paragraphs per story (prompt + post-process).
-    assert "3 párrafos cortos como mucho" in _STORY_DENSITY_RULES
-    assert "3 párrafos cortos como mucho" in _SYSTEM_PROMPT
-    assert "3 párrafos cortos como mucho" in _USER_TEMPLATE
+    # Hard cap: 2 short paragraphs / ~70–90 words per story (prompt + post-process).
+    assert "2 párrafos cortos como mucho" in _STORY_DENSITY_RULES
+    assert "2 párrafos cortos como mucho" in _SYSTEM_PROMPT
+    assert "2 párrafos cortos como mucho" in _USER_TEMPLATE
+    assert "70–90" in _STORY_DENSITY_RULES
+    assert "70–90" in _USER_TEMPLATE
     assert "Sin descripciones largas" in _STORY_DENSITY_RULES
     assert "Sin descripciones largas" in _USER_TEMPLATE
-    assert MAX_PARAGRAPHS_PER_STORY == 3
+    assert MAX_PARAGRAPHS_PER_STORY == 2
     # Model is told not to invent section headers — code injects them.
     assert "NO inventes encabezados de sección" in _SYSTEM_PROMPT
 
@@ -201,11 +203,13 @@ def test_count_paragraphs_and_cap_story_helper():
     )
     assert count_paragraphs(long_story) == 5
     capped = cap_story_paragraphs(long_story)
-    assert count_paragraphs(capped) == 3
+    assert count_paragraphs(capped) == 2
     assert count_paragraphs(capped) <= MAX_PARAGRAPHS_PER_STORY
+    assert "contexto no obvio" not in capped
     assert "cuarto párrafo" not in capped
     assert "quinto párrafo" not in capped
     assert capped.startswith("Titular oral.")
+    assert "hecho central" in capped
 
 
 def test_cap_category_keeps_later_stories_and_trims_overlong():
@@ -219,13 +223,14 @@ def test_cap_category_keeps_later_stories_and_trims_overlong():
     )
     capped = cap_category_story_paragraphs(body)
     assert "cuarto párrafo" not in capped
+    assert "El Gobierno evalúa" not in capped
     assert "Tregua en Kiev." in capped
     assert "De acuerdo a Reuters" in capped
-    # Each story ≤3 paragraphs: 3 (first) + 2 (second).
-    assert count_paragraphs(capped) == 5
+    # Each story ≤2 paragraphs: 2 (first) + 2 (second).
+    assert count_paragraphs(capped) == 4
     first, _, rest = capped.partition("Tregua en Kiev.")
-    assert count_paragraphs(first) <= 3
-    assert count_paragraphs("Tregua en Kiev." + rest) <= 3
+    assert count_paragraphs(first) <= 2
+    assert count_paragraphs("Tregua en Kiev." + rest) <= 2
 
 
 def test_cap_category_does_not_drop_headline_free_items():
@@ -240,7 +245,7 @@ def test_cap_category_does_not_drop_headline_free_items():
     assert cap_category_story_paragraphs(body) == body
 
 
-def test_write_script_caps_overlong_story_to_three_paragraphs(monkeypatch):
+def test_write_script_caps_overlong_story_to_two_paragraphs(monkeypatch):
     monkeypatch.setattr(
         "src.core.radio_script_writer.recommended_max_workers",
         lambda default=4, cap=8: 1,
@@ -265,23 +270,25 @@ def test_write_script_caps_overlong_story_to_three_paragraphs(monkeypatch):
     )
     after_header = script.split("Argentina.", 1)[1]
     story = after_header.split(_OUTRO, 1)[0]
-    assert count_paragraphs(story) <= 3, script
+    assert count_paragraphs(story) <= 2, script
     assert "cuarto párrafo" not in script
     assert "quinto párrafo" not in script
+    assert "Gobierno evalúa" not in script
 
 
-def test_editor_prompts_enforce_three_short_paragraphs():
-    assert "3 párrafos cortos como mucho" in EDITOR_SUMMARY_RULE
+def test_editor_prompts_enforce_two_short_paragraphs():
+    assert "2 párrafos cortos como mucho" in EDITOR_SUMMARY_RULE
     assert "{summary_rule}" in EDITOR_SYSTEM_PROMPT
-    assert "3 párrafos cortos como mucho" in BriefingItem.model_fields["summary"].description
+    assert "2 párrafos cortos como mucho" in BriefingItem.model_fields["summary"].description
 
 
-def test_select_forwards_per_category_min_max_not_global_cap(tmp_path, monkeypatch):
+def test_select_forwards_per_category_min_max_and_global_cap(tmp_path, monkeypatch):
     with open("config.yaml") as f:
         config = yaml.safe_load(f)
-    assert "global_max_stories" not in config["project"]
-    assert config["project"]["max_stories_per_category"] == 10
-    assert config["project"]["min_stories_per_category"] == 3
+    assert config["project"]["global_max_stories"] == 24
+    assert config["project"]["max_stories_per_category"] == 4
+    assert config["project"]["min_stories_per_category"] == 2
+    assert config["project"]["max_stories_per_category_overrides"]["technology"] == 5
 
     import src.stages.select_stories as select_mod
 
@@ -302,9 +309,11 @@ def test_select_forwards_per_category_min_max_not_global_cap(tmp_path, monkeypat
     clusters_path.write_text("[]")
     select_mod.run_select(str(tmp_path))
     assert captured["limits"] is not None
-    assert captured["limits"].max_per_category == 10
-    assert captured["limits"].min_per_category == 3
-    # max_stories is only a loose prompt ceiling (cats × max), not an enforced trim.
+    assert captured["limits"].max_per_category == 4
+    assert captured["limits"].min_per_category == 2
+    assert captured["limits"].global_max == 24
+    # max_stories is the prompt ceiling (min of per-cat sum and global_max).
+    assert captured["max_stories"] == 24
     assert captured["max_stories"] == captured["limits"].prompt_ceiling()
 
 
@@ -332,9 +341,9 @@ def test_select_top_stories_hard_caps_per_category():
         clusters,
         max_stories=80,
         interests_map={"argentina": "economía"},
-        limits=SelectionLimits(max_per_category=10, min_per_category=3),
+        limits=SelectionLimits(max_per_category=4, min_per_category=2, global_max=24),
     )
-    assert len(selected) <= 10
+    assert len(selected) <= 4
     assert all(s.category == "argentina" for s in selected)
 
 

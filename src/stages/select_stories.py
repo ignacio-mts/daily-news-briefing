@@ -78,7 +78,8 @@ def run_select(target_dir: str = None):
     console.rule("[bold cyan]Step 3: Selecting Top Stories[/bold cyan]")
     console.print(
         f"Selecting stories "
-        f"(≥{limits.min_per_category} / ≤{limits.max_per_category} per category; no global cap)..."
+        f"(≥{limits.min_per_category} / ≤{limits.max_per_category} per category; "
+        f"global_max={limits.prompt_ceiling()})..."
     )
 
     selected_stories = curator.select_top_stories(

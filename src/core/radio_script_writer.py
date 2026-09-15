@@ -15,17 +15,18 @@ logger = logging.getLogger("news_briefing")
 _OUTRO = "Este fue el Estado de las cosas, hasta la próxima edición."
 
 # Hard cap: long story blocks degrade TTS and blow the short-format briefing.
-MAX_PARAGRAPHS_PER_STORY = 3
+# Target spoken length per story: ~70–90 words (oral headline + one development graf).
+MAX_PARAGRAPHS_PER_STORY = 2
 
 # Shared density / style rules. Do not loosen the 2–3 sentence / paper /
 # actividades constraints — they are the product voice of the briefing.
-# The 3-paragraph ceiling is a HARD limit (prompt + post-process).
+# The 2-paragraph / ~70–90 word ceiling is a HARD limit (prompt + post-process).
 _STORY_DENSITY_RULES = """\
 - Antes de cada noticia, poné una línea titular oral corta que anticipe el tema — máximo ocho palabras, como si fuera el zócalo de un noticiero. Ejemplos: "Inflación de febrero." / "Milei en Madrid." / "Nvidia apuesta a la IA abierta." Esa línea va sola, seguida de una pausa implícita (punto y aparte), y después el desarrollo.
 - Justo después del titular oral y antes del desarrollo, atribuí la fuente con una frase corta que mencione los medios que reportaron la noticia. Usá fórmulas variadas para no repetir siempre la misma: "Según Infobae y Página 12,", "Reportan Clarín y La Nación,", "Lo informan TN, Ámbito y Perfil,", "De acuerdo a Reuters,". Si hay un solo medio, citalo igual ("Según Infobae,"). Si hay más de tres medios, mencioná los dos o tres más relevantes y cerrá con "entre otros". Esta atribución va integrada con la oración del desarrollo, no en una línea aparte.
 - Sin filler ("acá te contamos", "seguí con nosotros", "como siempre"): cada oración tiene que aportar información.
 - {reader_profile_rule}
-- HARD LIMIT de extensión por noticia: 3 párrafos cortos como mucho (incluido el titular oral). Sin descripciones largas y sin un cuarto párrafo. Dos razones: formato corto del briefing y la voz TTS se degrada en audios largos. Preferí dos a tres oraciones que capturen el hecho central, el contexto relevante y la consecuencia. Tratá a todas las historias con la misma profundidad — si pasaron el filtro de selección, merecen el mismo espacio. Excepciones por tipo de contenido (no por importancia):
+- HARD LIMIT de extensión por noticia: 2 párrafos cortos como mucho (incluido el titular oral), equivalente a unas 70–90 palabras. Sin descripciones largas y sin un tercer párrafo. Dos razones: formato corto del briefing (~10 minutos) y la voz TTS se degrada en audios largos. El primer párrafo es el titular oral; el segundo junta atribución, hecho central, contexto no obvio y consecuencia en dos a tres oraciones. Tratá a todas las historias con la misma profundidad — si pasaron el filtro de selección, merecen el mismo espacio. Excepciones por tipo de contenido (no por importancia):
   * **Papers científicos** (de fuentes como Nature, The Lancet, NEJM, HuggingFace Papers, Nature Medicine): una sola oración con título, autor o institución principal y el aporte central. No desarrolles.
   * **Recomendaciones de actividades** (de fuentes como MalevaMag, Time Out, Indie Hoy): dos oraciones que mencionen el evento, lugar y fecha si está disponible. Sumá siempre la fuente.
 - Voseo natural pero sobrio. El tono es el de un corresponsal, no el de un animador.
@@ -41,7 +42,7 @@ Reglas estrictas:
 
 _USER_TEMPLATE = """Convertí estas noticias en un guión de audio conciso en español rioplatense. Solo las noticias, sin nombre de categoría.
 
-HARD LIMIT: cada noticia = 3 párrafos cortos como mucho (titular oral + desarrollo). Sin descripciones largas. El audio TTS se degrada si el bloque es largo.
+HARD LIMIT: cada noticia = 2 párrafos cortos como mucho (titular oral + un párrafo de desarrollo, ~70–90 palabras). Sin descripciones largas. El audio TTS se degrada si el bloque es largo.
 
 {news_content}
 
@@ -259,7 +260,7 @@ def _is_story_start(para: str, next_para: str | None) -> bool:
     """A new story is a short titular immediately followed by a source attribution.
 
     Short body sentences ("El Gobierno evalúa la respuesta.") must not start a
-    new story, or extra paragraphs would survive the 3-paragraph cap.
+    new story, or extra paragraphs would survive the 2-paragraph cap.
     """
     if not _is_oral_headline(para):
         return False

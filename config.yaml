@@ -1,14 +1,16 @@
 project:
   language: "Español Rioplatense"
-  # No global_max_stories — a global trim starved later categories. The only
-  # size bounds are per-category (min target when worthy clusters exist, hard max).
-  max_stories_per_category: 10  # Hard cap per category, enforced in code after the LLM
-  min_stories_per_category: 3   # Target when leftover worthy clusters exist; never pad with junk
-  # Optional per-category overrides (fall back to the defaults above).
-  # max_stories_per_category_overrides:
-  #   argentina: 10
-  # min_stories_per_category_overrides:
-  #   technology: 3
+  # Hard total ceiling after per-category min/max. Trim drops surplus first
+  # (count > min), lowest-priority categories first (end of category_order),
+  # then lowest-ranked stories within a category. Never pads with junk; floors
+  # are kept when possible so later categories are not starved.
+  global_max_stories: 24
+  max_stories_per_category: 4   # Hard cap per category, enforced in code after the LLM
+  min_stories_per_category: 2   # Target when leftover worthy clusters exist; never pad with junk
+  max_stories_per_category_overrides:
+    technology: 5
+    ciberseguridad: 5
+    science: 5
   category_order: ["argentina", "world_news", "investigacion", "technology", "ciberseguridad", "science", "business", "actividades"]
   # Perfil del lector: se inyecta en el prompt de redacción para calibrar qué
   # dar por sabido y qué explicar. Editá esto para cambiar el tono/las asunciones.

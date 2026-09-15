@@ -135,7 +135,7 @@ def test_selection_prompts_include_consequence_and_foreign_trivia_rules():
     assert "must NOT be labeled `argentina` just because the reader is Argentine" in combined
     assert "Hard cap: at most {max_per_category} stories per category" in combined
     assert "Soft floor: at least {min_per_category} per category when worthy clusters exist" in combined
-    assert "there is NO global story quota" in combined
+    assert "hard global ceiling of {global_max} stories" in combined
     assert "later categories must not be starved" in combined
     assert "{category_order}" in combined
 
@@ -280,8 +280,20 @@ CATEGORY_ORDER = [
 ]
 
 DEFAULT_LIMITS = SelectionLimits(
-    max_per_category=10,
-    min_per_category=3,
+    max_per_category=4,
+    min_per_category=2,
+    global_max=24,
+    max_overrides={"technology": 5, "ciberseguridad": 5, "science": 5},
+    category_order=CATEGORY_ORDER,
+)
+
+# Per-category isolation: disable the global ceiling so cap/fill tests
+# do not interact with the 24-story trim.
+NO_GLOBAL_LIMITS = SelectionLimits(
+    max_per_category=4,
+    min_per_category=2,
+    global_max=0,
+    max_overrides={"technology": 5, "ciberseguridad": 5, "science": 5},
     category_order=CATEGORY_ORDER,
 )
 
@@ -294,23 +306,35 @@ def _cluster(cluster_id: str, article_id: int, topic: str = "tema") -> NewsClust
     return NewsCluster(id=cluster_id, topic_summary=topic, article_ids=[article_id])
 
 
-def test_config_has_per_category_min_max_and_no_global_cap():
+def test_config_has_per_category_min_max_overrides_and_global_cap():
     with open("config.yaml") as f:
         config = yaml.safe_load(f)
     project = config["project"]
-    assert "global_max_stories" not in project
+    assert project["global_max_stories"] == 24
     assert "trim_first_categories" not in project
-    assert project["max_stories_per_category"] == 10
-    assert project["min_stories_per_category"] == 3
+    assert project["max_stories_per_category"] == 4
+    assert project["min_stories_per_category"] == 2
+    assert project["max_stories_per_category_overrides"] == {
+        "technology": 5,
+        "ciberseguridad": 5,
+        "science": 5,
+    }
     limits = load_selection_limits(config)
-    assert limits.max_per_category == 10
-    assert limits.min_per_category == 3
-    assert limits.cap_for("argentina") == 10
-    assert limits.floor_for("technology") == 3
+    assert limits.max_per_category == 4
+    assert limits.min_per_category == 2
+    assert limits.global_max == 24
+    assert limits.cap_for("argentina") == 4
+    assert limits.cap_for("world_news") == 4
+    assert limits.cap_for("technology") == 5
+    assert limits.cap_for("ciberseguridad") == 5
+    assert limits.cap_for("science") == 5
+    assert limits.floor_for("technology") == 2
+    assert limits.floor_for("argentina") == 2
+    assert limits.prompt_ceiling() == 24
     assert limits.category_order == CATEGORY_ORDER
 
 
-def test_enforce_never_returns_more_than_10_per_category():
+def test_enforce_never_returns_more_than_category_cap():
     selected = []
     clusters = []
     articles = {}
@@ -322,13 +346,16 @@ def test_enforce_never_returns_more_than_10_per_category():
             clusters.append(_cluster(cid, aid, topic=cat))
             articles[aid] = {"category": cat, "source": "Test", "title": cat}
             aid += 1
-    out = enforce_selection(selected, clusters, limits=DEFAULT_LIMITS, articles_by_id=articles)
+    out = enforce_selection(selected, clusters, limits=NO_GLOBAL_LIMITS, articles_by_id=articles)
     counts = Counter(s.category for s in out)
-    assert all(n <= 10 for n in counts.values()), counts
+    for cat, n in counts.items():
+        assert n <= NO_GLOBAL_LIMITS.cap_for(cat), counts
+    assert counts["argentina"] == 4
+    assert counts["technology"] == 5
     assert set(s.cluster_id for s in out).issubset({c.id for c in clusters})
 
 
-def test_enforce_caps_44_argentina_to_at_most_10():
+def test_enforce_caps_44_argentina_to_at_most_category_max():
     """Incident harvest 20260910-063016: model returned 44 argentina stories."""
     selected = [_story(f"{i:04d}", "argentina") for i in range(1, 45)]
     clusters = [_cluster(f"{i:04d}", i, topic="chimento local") for i in range(1, 45)]
@@ -337,10 +364,10 @@ def test_enforce_caps_44_argentina_to_at_most_10():
         for i in range(1, 45)
     }
     out = enforce_selection(selected, clusters, limits=DEFAULT_LIMITS, articles_by_id=articles)
-    assert Counter(s.category for s in out)["argentina"] <= 10
+    assert Counter(s.category for s in out)["argentina"] <= 4
     assert all(s.category == "argentina" for s in out)
     # Highest-ranked (first) stories are the ones kept.
-    assert [s.cluster_id for s in out] == [f"{i:04d}" for i in range(1, 11)]
+    assert [s.cluster_id for s in out] == [f"{i:04d}" for i in range(1, 5)]
 
 
 def test_enforce_relabels_mislabeled_tech_then_caps_argentina():
@@ -360,12 +387,12 @@ def test_enforce_relabels_mislabeled_tech_then_caps_argentina():
     out = enforce_selection(selected, clusters, limits=DEFAULT_LIMITS, articles_by_id=articles)
     counts = Counter(s.category for s in out)
     assert counts["technology"] == 1
-    assert counts["argentina"] == 10
+    assert counts["argentina"] == 4
     assert next(s for s in out if s.cluster_id == "0100").category == "technology"
 
 
-def test_enforce_does_not_globally_trim_later_categories():
-    """10 stories in each of 5 categories must all survive — no global trim."""
+def test_enforce_keeps_later_categories_when_under_global_max():
+    """Each category at its cap still survives if the total is under 24."""
     selected = []
     clusters = []
     articles = {}
@@ -380,9 +407,87 @@ def test_enforce_does_not_globally_trim_later_categories():
             aid += 1
     out = enforce_selection(selected, clusters, limits=DEFAULT_LIMITS, articles_by_id=articles)
     counts = Counter(s.category for s in out)
-    assert len(out) == 50
-    for cat in cats:
-        assert counts[cat] == 10, counts
+    # 4+4+5+5+4 = 22, under the global ceiling — no category is dropped.
+    assert len(out) == 22
+    assert counts["argentina"] == 4
+    assert counts["world_news"] == 4
+    assert counts["technology"] == 5
+    assert counts["science"] == 5
+    assert counts["business"] == 4
+
+
+def test_enforce_global_max_trims_surplus_from_later_categories_first():
+    """8 categories at cap = 35; trim to 24 without going below any floor."""
+    selected = []
+    clusters = []
+    articles = {}
+    aid = 1
+    for cat in CATEGORY_ORDER:
+        for i in range(8):
+            cid = f"{cat[:3]}{i:02d}"
+            selected.append(_story(cid, cat))
+            clusters.append(_cluster(cid, aid, topic=cat))
+            articles[aid] = {"category": cat, "source": "Test", "title": cat}
+            aid += 1
+    out = enforce_selection(selected, clusters, limits=DEFAULT_LIMITS, articles_by_id=articles)
+    counts = Counter(s.category for s in out)
+    assert len(out) == 24
+    for cat in CATEGORY_ORDER:
+        assert counts[cat] >= 2, (cat, counts)
+        assert counts[cat] <= DEFAULT_LIMITS.cap_for(cat), (cat, counts)
+    # Surplus comes off the end of category_order first (actividades, business…).
+    assert counts["actividades"] == 2
+    assert counts["business"] == 2
+    assert counts["science"] == 2
+    assert counts["ciberseguridad"] == 2
+    assert counts["technology"] == 4
+    # Earlier categories keep more of their surplus.
+    assert counts["argentina"] == 4
+    assert counts["world_news"] == 4
+    assert counts["investigacion"] == 4
+
+
+def test_enforce_global_max_does_not_drop_below_min_while_surplus_exists():
+    """A later category at its floor is not cut while an earlier one has extras."""
+    selected = []
+    clusters = []
+    articles = {}
+    aid = 1
+    # argentina at cap (4), later cats already at the floor (2). Total 18.
+    # Add extra argentina leftovers? Already at cap. Need more surplus in
+    # argentina's "peer" — world_news at 4 and technology at 5 → 4+4+2*5 + 2*4 = wait.
+    # Simpler: argentina 4, world 4, everything else 2 = 4+4+2*6 = 20.
+    # Then add 8 more investigacion (capped at 4) so total after cap = 22.
+    # Bump technology to 5 → 23. Add science to 5 → 25, then trim 1.
+    # After cap: ar=4, wo=4, inv=4, te=5, ci=2, sc=5, bu=2, ac=2 = 28.
+    # Wait, let's just build explicitly.
+    recipe = {
+        "argentina": 4,
+        "world_news": 4,
+        "investigacion": 4,
+        "technology": 5,
+        "ciberseguridad": 2,
+        "science": 5,
+        "business": 2,
+        "actividades": 2,
+    }
+    for cat, n in recipe.items():
+        for i in range(n):
+            cid = f"{cat[:3]}{i:02d}"
+            selected.append(_story(cid, cat))
+            clusters.append(_cluster(cid, aid, topic=cat))
+            articles[aid] = {"category": cat, "source": "Test", "title": cat}
+            aid += 1
+    # 4+4+4+5+2+5+2+2 = 28 → trim 4 surplus from the back.
+    out = enforce_selection(selected, clusters, limits=DEFAULT_LIMITS, articles_by_id=articles)
+    counts = Counter(s.category for s in out)
+    assert len(out) == 24
+    assert counts["ciberseguridad"] == 2
+    assert counts["business"] == 2
+    assert counts["actividades"] == 2
+    # science (later, surplus 3) is trimmed before argentina's surplus.
+    assert counts["science"] < 5
+    assert counts["argentina"] == 4
 
 
 def test_enforce_fills_mins_when_worthy_leftovers_exist():
@@ -407,8 +512,8 @@ def test_enforce_fills_mins_when_worthy_leftovers_exist():
     out = enforce_selection(selected, clusters, limits=DEFAULT_LIMITS, articles_by_id=articles)
     counts = Counter(s.category for s in out)
     for cat in CATEGORY_ORDER:
-        assert counts[cat] >= 3, (cat, counts)
-        assert counts[cat] <= 10
+        assert counts[cat] >= 2, (cat, counts)
+        assert counts[cat] <= DEFAULT_LIMITS.cap_for(cat)
     assert set(s.cluster_id for s in out).issubset({c.id for c in clusters})
 
 

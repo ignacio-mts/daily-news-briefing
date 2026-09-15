@@ -1,4 +1,4 @@
-"""Hard post-LLM selection constraints: per-category min/max, no global trim.
+"""Hard post-LLM selection constraints: per-category min/max + global ceiling.
 
 Prompts alone failed (harvest 20260910-063016: 44 stories, all
 ``category=argentina``). After the model returns, this module is the source
@@ -9,15 +9,25 @@ of truth:
      technology / science / world cluster is not left tagged ``argentina``
      just because the reader is Argentine.
   3. Cap each category at ``max_stories_per_category`` (keep highest-ranked
-     within the category). This is the only total-size bound — there is no
-     global trim, so later categories in ``category_order`` cannot be starved.
+     within the category).
   4. If a configured category is below ``min_stories_per_category``, top up
      from leftover *real* clusters whose harvest category matches, ranked by
      outlet count then article count. Skip advertorial and low-consequence
      clusters. Never invent stories. If fewer worthy leftovers exist than the
      floor, take what is available — do not pad with junk.
+  5. If the list still exceeds ``global_max_stories``, trim surplus first
+     (count above the per-category floor), walking ``category_order`` from
+     the end so lower-priority categories give up extras before earlier ones.
+     Within a category, drop the lowest-ranked story (last kept). Only dip
+     below a floor if every category is already at its min and the global
+     ceiling still requires more cuts.
 
-Fill is deterministic (no second LLM pass).
+The original global trim (PR #15 first commit) evicted ``argentina`` then
+popped from the end of the list, which starved later categories after fill.
+This version keeps the same "drop lowest-ranked last" mechanic but protects
+floors so every category can still have stories when worthy clusters exist.
+
+Fill and trim are deterministic (no second LLM pass).
 """
 from __future__ import annotations
 
@@ -34,8 +44,9 @@ logger = logging.getLogger("news_briefing")
 
 @dataclass(frozen=True)
 class SelectionLimits:
-    max_per_category: int = 10
-    min_per_category: int = 3
+    max_per_category: int = 4
+    min_per_category: int = 2
+    global_max: int = 24
     max_overrides: Dict[str, int] = field(default_factory=dict)
     min_overrides: Dict[str, int] = field(default_factory=dict)
     category_order: List[str] = field(default_factory=list)
@@ -51,25 +62,34 @@ class SelectionLimits:
         return int(self.min_per_category)
 
     def prompt_ceiling(self) -> int:
-        """Loose LLM hint only — never used as a post-process trim."""
-        n = max(len(self.category_order), 1)
-        return self.max_per_category * n
+        """Loose LLM hint: sum of per-category caps, never above global_max.
+
+        ``global_max <= 0`` disables the ceiling (tests / unlimited mode).
+        """
+        cats = self.category_order or ["_"]
+        per_cat_total = sum(self.cap_for(cat) for cat in cats)
+        if self.global_max > 0:
+            return min(per_cat_total, int(self.global_max))
+        return per_cat_total
 
 
 def load_selection_limits(config: Optional[Dict[str, Any]] = None) -> SelectionLimits:
-    """Read per-category min/max from ``config.yaml`` ``project`` keys."""
+    """Read per-category min/max and global ceiling from ``config.yaml``."""
     project = (config or {}).get("project") or {}
     max_overrides = project.get("max_stories_per_category_overrides") or {}
     min_overrides = project.get("min_stories_per_category_overrides") or {}
-    raw_min = project.get("min_stories_per_category", 3)
+    raw_min = project.get("min_stories_per_category", 2)
     if isinstance(raw_min, dict):
-        min_default = 3
+        min_default = 2
         min_overrides = {**{str(k): int(v) for k, v in raw_min.items()}, **min_overrides}
     else:
         min_default = int(raw_min)
+    raw_global = project.get("global_max_stories", 24)
+    global_max = int(raw_global) if raw_global is not None else 0
     return SelectionLimits(
-        max_per_category=int(project.get("max_stories_per_category", 10)),
+        max_per_category=int(project.get("max_stories_per_category", 4)),
         min_per_category=min_default,
+        global_max=global_max,
         max_overrides={str(k): int(v) for k, v in max_overrides.items()},
         min_overrides={str(k): int(v) for k, v in min_overrides.items()},
         category_order=list(project.get("category_order") or []),
@@ -133,7 +153,7 @@ def enforce_selection(
     articles_by_id: Optional[Dict[int, Dict[str, Any]]] = None,
     signal_config: Optional[SignalConfig] = None,
 ) -> List[SelectedStory]:
-    """Relabel, cap per category, then fill mins. Never global-trims."""
+    """Relabel, cap per category, fill mins, then trim to the global ceiling."""
     clusters_by_id = {c.id: c for c in clusters}
 
     unique = _dedupe_keep_first(selected)
@@ -146,6 +166,7 @@ def enforce_selection(
         articles_by_id=articles_by_id,
         signal_config=signal_config,
     )
+    unique = _trim_global(unique, limits)
     return unique
 
 
@@ -255,3 +276,67 @@ def _fill_category_mins(
                 (cluster.topic_summary or "")[:80],
             )
     return result
+
+
+def _trim_order(limits: SelectionLimits, categories: Iterable[str]) -> List[str]:
+    """Lowest-priority first: reverse of ``category_order``, then leftovers."""
+    ordered = list(limits.category_order)
+    seen = set(ordered)
+    extras = [cat for cat in categories if cat not in seen]
+    # Unknown categories are lowest priority (trimmed first), then reverse order.
+    return extras + list(reversed(ordered))
+
+
+def _pop_last_in_category(stories: List[SelectedStory], category: str) -> bool:
+    """Drop the lowest-ranked (last) story in ``category``. Return True if dropped."""
+    for i in range(len(stories) - 1, -1, -1):
+        if stories[i].category == category:
+            stories.pop(i)
+            return True
+    return False
+
+
+def _trim_global(
+    selected: Sequence[SelectedStory],
+    limits: SelectionLimits,
+) -> List[SelectedStory]:
+    """Hard ceiling. Prefer surplus over floors; later categories first.
+
+    Matches the original ``_trim_global`` "pop last match" eviction, but walks
+    lower-priority categories and refuses to go below ``floor_for`` until every
+    category is already at its min. ``global_max <= 0`` disables the trim.
+    """
+    if limits.global_max <= 0:
+        return list(selected)
+    stories = list(selected)
+    while len(stories) > limits.global_max:
+        counts: Counter[str] = Counter(s.category for s in stories)
+        evicted = False
+        for cat in _trim_order(limits, counts.keys()):
+            if counts[cat] > limits.floor_for(cat):
+                evicted = _pop_last_in_category(stories, cat)
+                if evicted:
+                    logger.info(
+                        "Global trim: dropped surplus %s (now %s/%s, total %s)",
+                        cat,
+                        counts[cat] - 1,
+                        limits.global_max,
+                        len(stories),
+                    )
+                    break
+        if evicted:
+            continue
+        # Last resort: every remaining story is at-or-below its floor.
+        for cat in _trim_order(limits, counts.keys()):
+            if counts[cat] > 0:
+                evicted = _pop_last_in_category(stories, cat)
+                if evicted:
+                    logger.info(
+                        "Global trim: dipped below min for %s to honor global_max=%s",
+                        cat,
+                        limits.global_max,
+                    )
+                    break
+        if not evicted:
+            stories.pop()
+    return stories

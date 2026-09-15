@@ -62,7 +62,7 @@ SELECTION_SYSTEM_PROMPT = (
 SELECTION_USER_PROMPT = """Here is a list of news clusters (stories). Each line shows the ClusterID, how many distinct outlets cover it (Outlets(N) with their names), the URL sections, optional Flags (e.g. low_consequence), and a Topic summary.
 
             Task:
-            1. **Per-category bounds (there is NO global story quota)**: walk {category_order} and select stories in every category that has worthy clusters. Target at least {min_per_category} stories per category when worthy clusters exist; hard cap at most {max_per_category} per category. Do not pad a category with junk just to hit the minimum. Do NOT dump everything into `argentina` to hit a total — later categories must not be starved.
+            1. **Per-category bounds + a hard global ceiling of {global_max} stories**: walk {category_order} and select stories in every category that has worthy clusters. Target at least {min_per_category} stories per category when worthy clusters exist; hard cap at most {max_per_category} per category (some categories may allow a slightly higher override). Do not pad a category with junk just to hit the minimum. Do NOT dump everything into `argentina` to hit a total — later categories must not be starved. If the worthy pool would exceed {global_max}, keep the per-category floors and drop surplus from later/lower-priority categories first.
             2. **Assign a Category by content affinity**: For each selected story, assign it to one of {categories_list} based on which interests_map key the CONTENT matches — not the reader's nationality, not the outlet's country.
                - Briefing category order: {category_order}.
                - **Diversify across those categories.** Do NOT dump the briefing into `argentina`.
@@ -561,10 +561,11 @@ class LLMClusterMaker:
         annotated with outlet count and optional Flags so the model can prefer
         corroborated stories and skip near-duplicate or low-consequence events.
 
-        After the LLM returns, ``enforce_selection`` hard-caps per category
-        and fills category mins from leftover harvest-category clusters.
-        There is no global trim. Prompts alone are not trusted (models have
-        collapsed everything into ``argentina``).
+        After the LLM returns, ``enforce_selection`` hard-caps per category,
+        fills category mins from leftover harvest-category clusters, then
+        trims to ``global_max`` without dropping below those mins when
+        possible. Prompts alone are not trusted (models have collapsed
+        everything into ``argentina``).
         """
         if not clusters:
             return []
@@ -599,6 +600,7 @@ class LLMClusterMaker:
             "category_order": ", ".join(effective.category_order or list(interests_map.keys())),
             "max_per_category": effective.max_per_category,
             "min_per_category": effective.min_per_category,
+            "global_max": effective.prompt_ceiling(),
             "interests_json": interests_json,
             "clusters_text": clusters_text,
             "format_instructions": parser.get_format_instructions(),
@@ -607,7 +609,8 @@ class LLMClusterMaker:
         try:
             logger.info(
                 f"Selecting stories from {len(clusters)} clusters "
-                f"(min {effective.min_per_category} / max {effective.max_per_category} per category)..."
+                f"(min {effective.min_per_category} / max {effective.max_per_category} "
+                f"per category; global_max={effective.prompt_ceiling()})..."
             )
             result = self._pool.invoke(
                 lambda p: (prompt | p.llm | parser).invoke(invoke_input),
