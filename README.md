@@ -234,6 +234,13 @@ briefing_{timestamp}.pdf
 briefing_audio_{timestamp}.mp3
 ```
 
+## Documentación adicional
+
+- [`docs/IMPROVEMENT_REVIEW.md`](docs/IMPROVEMENT_REVIEW.md) — revisión de
+  arquitectura y calidad editorial, con recomendaciones priorizadas (P0/P1/P2),
+  quick wins vs apuestas grandes y no-objetivos.
+- [`roadmap.md`](roadmap.md) — fuentes y features pendientes.
+
 ## Contribuir
 
 Issues y PRs son bienvenidos. Para desarrollo, seguí "Ejecución local".
