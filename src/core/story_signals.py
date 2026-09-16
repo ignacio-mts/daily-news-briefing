@@ -2,10 +2,10 @@
 
 These signals feed the selection stage so it can (a) prefer stories
 corroborated by multiple independent outlets (consensus), (b) hard-drop
-advertorial / branded / product-PR content that a topic summary alone can't
-distinguish from real news, and (c) annotate high-precision foreign domestic
-trivia (e.g. a foreign official's pay raise) as `low_consequence` so the
-selector treats it as a red flag.
+advertorial / branded / product-PR / consumer-deal content that a topic
+summary alone can't distinguish from real news, and (c) annotate
+high-precision foreign domestic trivia (e.g. a foreign official's pay raise)
+as `low_consequence` so the selector treats it as a red flag.
 
 The signals are derived deterministically from the raw articles in a cluster —
 no LLM call — by joining the cluster's `article_ids` back to the harvested
@@ -40,11 +40,26 @@ DEFAULT_ADVERTORIAL_SECTIONS = {
     "auto",
     "automoviles",
     "moda-y-belleza",
+    # Consumer deals / affiliate shopping verticals (The Verge Good Deals,
+    # Wirecutter, coupon roundups). Not generic "news" or "tech".
+    "deals",
+    "good-deals",
+    "coupons",
+    "coupon",
+    "shopping",
+    "gift-guide",
+    "gift-guides",
+    "giftguides",
+    "wirecutter",
+    "descuentos",
+    "bargains",
+    "bargain",
 }
 
-# Title markers of branded content or product-PR / test-drive pieces. Kept
-# high-precision: generic words like "review" are intentionally excluded to
-# avoid false positives that would hard-drop real news.
+# Title markers of branded content, product-PR / test-drive pieces, and
+# consumer deal / coupon posts. Kept high-precision: generic words like
+# "review" or bare "deal" (M&A / "strikes a deal") are intentionally
+# excluded so real tech/business news is not hard-dropped.
 DEFAULT_ADVERTORIAL_TITLE_PATTERNS = [
     r"contenido de marca",
     r"espacio de publicidad",
@@ -53,7 +68,58 @@ DEFAULT_ADVERTORIAL_TITLE_PATTERNS = [
     r"\btest[\s-]?drive\b",
     r"\bprobamos\s+(el|la|los|las)\b",
     r"\bmanejamos\s+(el|la|los|las)\b",
+    # Consumer deals / coupons / promo codes — not M&A "deal".
+    r"\d+\s*%\s*off\b",
+    r"\d+\s*percent\s+off\b",
+    r"\$\s*\d+(?:\.\d+)?\s+off\b",
+    r"\bsave\s+\d+\s*%",
+    r"\bsave\s+\$\s*\d+",
+    r"\boff your first\b",
+    r"\bpromo(?:tion)?\s*codes?\b",
+    r"\breferral\s+(?:codes?|deals?|promos?)\b",
+    r"\bdiscount code\b",
+    r"\bcoupon(?:s)?\b",
+    r"\d+\s*%\s*(?:de\s+)?descuento",
+    r"\bc[oó]digo\s+promocional\b",
+    r"\bcup[oó]n(?:es)?\b",
+    # "descuento en Rover" / "descuentos para" — not "tasa de descuento en 25 pb".
+    r"(?<!tasa de )\bdescuento(?:s)?\s+(?:en|para)\b",
+    r"\b(?:best|today'?s|this week'?s|weekend'?s|holiday|amazon)\s+deals?\b",
+    r"\b(?:black friday|cyber monday|prime day|labor day)\s+deals?\b",
+    r"\bgood deals?\b",
+    r"\bthe verge deal\b",
+    r"\bdeals?\s+(?:of the (?:day|week)|alert|roundup)\b",
+    r"\bwirecutter\b",
+    r"\b(?:gift|shopping|buying)\s+guide\b",
+    r"\bgu[ií]a de compras\b",
+    r"\blowest price we'?ve seen\b",
+    r"\baffiliate\b",
+    r"\b(?:2x1|3x2)\b",
+    r"\bofertas?\s+del\s+(?:d[ií]a|finde|fin\s+de\s+semana)\b",
+    r"\bus[áa] el c[oó]digo\b",
+    r"\buse (?:code|promo)\b",
 ]
+
+# Slug / path tokens that mark a deal post even when the first URL section
+# is a generic vertical (e.g. /tech/rover-20-off-pet-sitting). Avoids
+# matching "spin-off", "write-off", "trade-off".
+_DEAL_URL_PATH_RE = re.compile(
+    r"(?:"
+    r"\d+-off-"
+    r"|-off-\d+"
+    r"|percent-off"
+    r"|-coupon-"
+    r"|promo-codes?"
+    r"|referral-(?:code|deal)"
+    r"|codigo-promocional"
+    r"|-descuento-"
+    r")",
+    re.IGNORECASE,
+)
+
+# Shopping-only hosts. The Verge itself is mixed (real tech + deals) so it
+# is not listed; Wirecutter is a deals/guides site.
+_DEAL_HOST_HINTS = ("wirecutter.com",)
 
 # Foreign official pay / benefits. Requires BOTH a compensation term AND an
 # official title, and must NOT mention Argentina (domestic public-sector
@@ -156,19 +222,53 @@ def url_section(url: Optional[str]) -> Optional[str]:
     return None
 
 
+def advertorial_reason_from_text(
+    text: Optional[str],
+    title_patterns: List[re.Pattern],
+    *,
+    label: str = "title",
+) -> str:
+    """Return a reason if `text` matches a compiled advertorial pattern."""
+    if not text:
+        return ""
+    for pat in title_patterns:
+        if pat.search(text):
+            return f"{label} matches /{pat.pattern}/"
+    return ""
+
+
 def is_advertorial(
     article: Dict[str, Any],
     sections: set,
     title_patterns: List[re.Pattern],
 ) -> Tuple[bool, str]:
-    """Return (is_advertorial, reason) for a single article."""
-    sec = url_section(article.get("url"))
+    """Return (is_advertorial, reason) for a single article.
+
+    Checks URL section, shopping-only hosts, deal-like slugs, then title
+    and a short summary snippet with the same high-precision patterns.
+    """
+    url = article.get("url") or ""
+    sec = url_section(url)
     if sec and sec in sections:
         return True, f"section '{sec}'"
+    try:
+        parsed = urlparse(url)
+        host = (parsed.netloc or "").lower()
+        path = parsed.path or ""
+    except Exception:
+        host, path = "", ""
+    if any(hint in host for hint in _DEAL_HOST_HINTS):
+        return True, f"host '{host}'"
+    if path and _DEAL_URL_PATH_RE.search(path):
+        return True, "url deal slug"
     title = article.get("title") or ""
-    for pat in title_patterns:
-        if pat.search(title):
-            return True, f"title matches /{pat.pattern}/"
+    reason = advertorial_reason_from_text(title, title_patterns, label="title")
+    if reason:
+        return True, reason
+    snippet = (article.get("summary") or "")[:240]
+    reason = advertorial_reason_from_text(snippet, title_patterns, label="summary")
+    if reason:
+        return True, reason
     return False, ""
 
 
@@ -191,9 +291,12 @@ def cluster_signals(
 ) -> Dict[str, Any]:
     """Compute provenance + advertorial + consequence signals for one cluster.
 
-    A cluster is flagged advertorial only when *every* article in it is
+    A cluster is flagged ``advertorial`` only when *every* article in it is
     advertorial — so a genuine story that merely got grouped with a stray
-    promo item is not dropped.
+    promo item is not dropped from the LLM prompt. ``any_advertorial`` is
+    true if any article *or* the topic summary matches; leftover min-fill
+    uses that stricter signal so category floors are not padded with
+    deal/promo junk.
 
     `low_consequence` is an annotation, not a hard drop: the selector prompt
     treats it as a red flag for foreign domestic trivia.
@@ -204,7 +307,12 @@ def cluster_signals(
 
     adv_flags = [is_advertorial(a, config.sections, config.title_patterns) for a in arts]
     all_adv = bool(arts) and all(f[0] for f in adv_flags)
+    any_adv = any(ok for ok, _ in adv_flags)
+    topic_adv = advertorial_reason_from_text(
+        topic_summary, config.title_patterns, label="title"
+    )
     reason = next((r for ok, r in adv_flags if ok), "") if all_adv else ""
+    any_reason = next((r for ok, r in adv_flags if ok), "") or topic_adv
 
     trivia_texts = [topic_summary]
     for a in arts:
@@ -218,6 +326,10 @@ def cluster_signals(
         "sections": sections,
         "advertorial": all_adv,
         "advertorial_reason": reason,
+        # Stricter leftover signal: one Wired promo in a mixed cluster
+        # (or a deal-framed topic summary) must not pad a category min.
+        "any_advertorial": bool(any_adv or topic_adv),
+        "any_advertorial_reason": any_reason if (any_adv or topic_adv) else "",
         "low_consequence": low,
         "low_consequence_reason": low_reason,
     }

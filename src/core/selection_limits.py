@@ -12,9 +12,12 @@ of truth:
      within the category).
   4. If a configured category is below ``min_stories_per_category``, top up
      from leftover *real* clusters whose harvest category matches, ranked by
-     outlet count then article count. Skip advertorial and low-consequence
-     clusters. Never invent stories. If fewer worthy leftovers exist than the
-     floor, take what is available — do not pad with junk.
+     outlet count then article count. Skip advertorial, deal/promo, and
+     low-consequence leftovers — including mixed clusters that contain even
+     one deal/promo article (harvest 20260916-063006 cluster 0049 was
+     min-filled into technology). Never invent stories. If fewer worthy
+     leftovers exist than the floor, take what is available — do not pad
+     with junk.
   5. If the list still exceeds ``global_max_stories``, trim surplus first
      (count above the per-category floor), walking ``category_order`` from
      the end so lower-priority categories give up extras before earlier ones.
@@ -129,6 +132,11 @@ def cluster_is_worthy_fill(
 
     Score is ``(distinct_outlets, article_count)`` so better-sourced clusters
     are preferred. Advertorial and low-consequence clusters are rejected.
+
+    Fill is stricter than the LLM pre-drop: a leftover is rejected if *any*
+    article (or the topic summary) is a deal/promo/advertorial, not only
+    when every article is. Category mins must never be padded with Wired-
+    style commerce leftovers that got clustered with a weaker sibling.
     """
     article_count = len(cluster.article_ids)
     if not articles_by_id:
@@ -140,7 +148,11 @@ def cluster_is_worthy_fill(
         cfg,
         topic_summary=cluster.topic_summary,
     )
-    if sig["advertorial"] or sig["low_consequence"]:
+    if (
+        sig["advertorial"]
+        or sig.get("any_advertorial")
+        or sig["low_consequence"]
+    ):
         return False, (0, article_count)
     return True, (int(sig["source_count"]), article_count)
 

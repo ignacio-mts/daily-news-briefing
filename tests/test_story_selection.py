@@ -13,14 +13,17 @@ from src.core.llm_cluster_maker import (
 )
 from src.core.selection_limits import (
     SelectionLimits,
+    cluster_is_worthy_fill,
     enforce_selection,
     infer_cluster_category,
     load_selection_limits,
 )
 from src.core.story_signals import (
     SignalConfig,
+    advertorial_reason_from_text,
     cluster_signals,
     format_selection_flags,
+    is_advertorial,
     is_low_consequence_foreign_trivia,
 )
 
@@ -82,6 +85,31 @@ def test_world_news_interests_reject_league_football():
     assert "Mundiales" in world
 
 
+def test_technology_interests_hard_reject_consumer_deals():
+    tech = _interests()["technology"]
+    assert "HARD REJECT" in tech
+    assert "X% off" in tech
+    assert "cupones" in tech
+    assert "códigos promocionales" in tech
+    assert "Wirecutter" in tech
+    assert "Rover" in tech
+    assert "Uber Eats" in tech
+    assert "PedidosYa" in tech
+    assert "shopping afiliado" in tech
+    assert "M&A o funding" in tech
+    assert "marca de consumo" in tech
+    assert "oferta/descuento" in tech
+    # Positive tech criteria stay in place.
+    assert "Inteligencia artificial" in tech
+    assert "hardware" in tech
+
+
+def test_business_and_argentina_interests_reject_consumer_deals():
+    interests = _interests()
+    assert "deals/cupones/descuentos de consumo" in interests["business"]
+    assert "ofertas, cupones y descuentos de apps de consumo" in interests["argentina"]
+
+
 def test_argentina_and_business_interests_reinforce_foreign_trivia_reject():
     interests = _interests()
     assert "trivia doméstica extranjera" in interests["argentina"]
@@ -119,6 +147,12 @@ def test_selection_prompts_include_consequence_and_foreign_trivia_rules():
     assert "low_consequence" in combined
     # Existing hard rules must not be loosened or dropped.
     assert "REJECT advertorial" in combined
+    assert "HARD REJECT consumer deals" in combined
+    assert "% off" in combined
+    assert "promo codes" in combined
+    assert "lifestyle-app promos" in combined
+    assert "Rover" in combined
+    assert "deal/discount" in combined
     assert "REJECT service / utility journalism" in combined
     assert "Sports — only exceptional events" in combined
     assert "HARD REJECT league football" in combined
@@ -221,6 +255,190 @@ def test_cluster_signals_does_not_flag_fed_or_infrastructure():
     assert attack["low_consequence"] is False
     assert format_selection_flags(fed) == ""
     assert format_selection_flags(attack) == ""
+
+
+def _signal_cfg() -> SignalConfig:
+    return SignalConfig()
+
+
+def _is_adv(title: str, url: str = "https://www.theverge.com/tech/rover", summary: str = ""):
+    return is_advertorial(
+        {"title": title, "url": url, "summary": summary},
+        _signal_cfg().sections,
+        _signal_cfg().title_patterns,
+    )
+
+
+def test_advertorial_rover_discount_title():
+    """Incident 2026-09-16: Rover pet-sitting discount landed under Tecnología."""
+    cases = [
+        "Get 20% off Rover pet sitting this week",
+        "Rover coupon: 25% off dog walking",
+        "Save $20 on Rover with this promo code",
+        "20% de descuento en Rover para cuidar a tu perro",
+        "Código promocional Rover: 15% off",
+        "The Verge Deal: 20% off Rover pet sitting",
+        "This $20 Rover coupon is the best deal we've seen",
+        "Use code ROVER20 for 20% off pet sitting",
+        "Rover Promo Codes and Referral Deals for 2026",
+    ]
+    for title in cases:
+        ok, reason = _is_adv(title)
+        assert ok, f"expected advertorial for: {title} ({reason})"
+
+
+def test_advertorial_other_deal_and_coupon_titles():
+    cases = [
+        "Today's deals: 40% off Uber Eats",
+        "Black Friday deals on wireless earbuds",
+        "Wirecutter's favorite headphones under $100",
+        "Guía de compras: los mejores auriculares",
+        "Cupón PedidosYa: 30% de descuento",
+        "Best deals this week include a Prime Day leftover",
+        "Save 15% with this discount code",
+        "Ofertas del día en delivery de comida",
+    ]
+    for title in cases:
+        ok, reason = _is_adv(title)
+        assert ok, f"expected advertorial for: {title} ({reason})"
+
+
+def test_advertorial_deal_url_section_and_slug():
+    section_hit, section_reason = _is_adv(
+        "Rover now offers weekend pet sitting",
+        url="https://www.theverge.com/good-deals/2026/9/16/rover",
+    )
+    assert section_hit, section_reason
+    assert "section 'good-deals'" in section_reason
+
+    slug_hit, slug_reason = _is_adv(
+        "Rover now offers weekend pet sitting",
+        url="https://www.theverge.com/tech/24312345/rover-20-off-pet-sitting",
+    )
+    assert slug_hit, slug_reason
+    assert slug_reason == "url deal slug"
+
+    host_hit, host_reason = _is_adv(
+        "The 5 best dog beds",
+        url="https://www.wirecutter.com/reviews/best-dog-beds/",
+    )
+    assert host_hit, host_reason
+    assert "wirecutter.com" in host_reason
+
+
+def test_advertorial_summary_snippet_catches_deal_dek():
+    ok, reason = _is_adv(
+        "Rover expands weekend coverage",
+        url="https://www.theverge.com/tech/243/rover-weekend",
+        summary="Get 20% off your first booking with this promo code.",
+    )
+    assert ok, reason
+    assert "summary matches" in reason
+
+
+def test_does_not_flag_substantive_consumer_brand_ma_or_funding():
+    cases = [
+        (
+            "Uber to acquire Rover in $2.3 billion deal",
+            "https://techcrunch.com/2026/09/16/uber-acquire-rover/",
+        ),
+        (
+            "DoorDash raises $500 million in fresh funding",
+            "https://techcrunch.com/2026/09/16/doordash-funding/",
+        ),
+        (
+            "Nvidia strikes chip deal with OpenAI",
+            "https://www.theverge.com/ai/243/nvidia-openai-chip-deal",
+        ),
+        (
+            "Rover reports record bookings as pet-care market grows",
+            "https://techcrunch.com/2026/09/16/rover-earnings/",
+        ),
+        (
+            "La Fed sube la tasa de descuento en 25 puntos básicos",
+            "https://www.reuters.com/markets/fed-discount-rate",
+        ),
+    ]
+    for title, url in cases:
+        ok, reason = _is_adv(title, url=url)
+        assert not ok, f"false positive for: {title!r} ({reason})"
+
+
+def test_cluster_signals_drops_rover_deal_keeps_uber_acquisition():
+    by_id = {
+        1: {
+            "title": "Get 20% off Rover pet sitting this week",
+            "summary": "Save on your next dog walk.",
+            "source": "The Verge",
+            "url": "https://www.theverge.com/good-deals/2026/9/16/rover-coupon",
+        },
+        2: {
+            "title": "Uber to acquire Rover in $2.3 billion deal",
+            "summary": "The ride-hailing giant is buying the pet-care marketplace.",
+            "source": "TechCrunch",
+            "url": "https://techcrunch.com/2026/09/16/uber-acquire-rover/",
+        },
+        3: {
+            "title": "Get 15% off Uber Eats this weekend",
+            "source": "The Verge",
+            "url": "https://www.theverge.com/tech/243/uber-eats-weekend",
+        },
+    }
+    deal = cluster_signals([1], by_id, SignalConfig(), topic_summary="20% off Rover")
+    assert deal["advertorial"] is True
+    ma = cluster_signals(
+        [2], by_id, SignalConfig(), topic_summary="Uber compra Rover"
+    )
+    assert ma["advertorial"] is False
+    # Mixed cluster: genuine story + stray promo is not dropped.
+    mixed = cluster_signals([2, 3], by_id, SignalConfig(), topic_summary="Uber y Rover")
+    assert mixed["advertorial"] is False
+
+
+def test_selection_cluster_lines_drop_rover_deal_keep_ma():
+    rover = NewsCluster(
+        id="0001",
+        topic_summary="Get 20% off Rover pet sitting this week",
+        article_ids=[1],
+    )
+    uber = NewsCluster(
+        id="0002",
+        topic_summary="Uber to acquire Rover in $2.3 billion deal",
+        article_ids=[2],
+    )
+    by_id = {
+        1: {
+            "title": "Get 20% off Rover pet sitting this week",
+            "source": "The Verge",
+            "url": "https://www.theverge.com/good-deals/243/rover-20-off",
+        },
+        2: {
+            "title": "Uber to acquire Rover in $2.3 billion deal",
+            "source": "TechCrunch",
+            "url": "https://techcrunch.com/2026/09/16/uber-acquire-rover/",
+        },
+    }
+    lines, dropped = iter_selection_cluster_lines([rover, uber], articles_by_id=by_id)
+    assert dropped == 1
+    assert len(lines) == 1
+    assert "0002" in lines[0]
+    assert "0001" not in "".join(lines)
+    # Topic-only path (no article join) still drops deal wording.
+    topic_only, topic_dropped = iter_selection_cluster_lines([rover])
+    assert topic_dropped == 1
+    assert topic_only == []
+
+
+def test_advertorial_reason_from_text_rover_and_not_ma():
+    pats = _signal_cfg().title_patterns
+    hit = advertorial_reason_from_text(
+        "Get 20% off Rover pet sitting this week", pats, label="title"
+    )
+    assert hit
+    miss = advertorial_reason_from_text(
+        "Uber to acquire Rover in $2.3 billion deal", pats, label="title"
+    )
+    assert miss == ""
 
 
 def test_selection_cluster_line_flags_singapore_not_fed():
@@ -570,3 +788,111 @@ def test_infer_cluster_category_uses_harvest_majority():
     }
     assert infer_cluster_category(cluster, articles) == "technology"
     assert infer_cluster_category(cluster, {}) is None
+
+
+def test_enforce_min_does_not_fill_with_rover_deal():
+    """A leftover Rover-discount cluster must not pad technology."""
+    selected = [_story("0001", "argentina")]
+    clusters = [
+        _cluster("0001", 1, topic="macro"),
+        _cluster("0300", 300, topic="Get 20% off Rover pet sitting this week"),
+        _cluster("0301", 301, topic="Nvidia anuncia GPU"),
+    ]
+    articles = {
+        1: {"category": "argentina", "source": "TN", "title": "dólar", "url": "https://tn.com.ar/n"},
+        300: {
+            "category": "technology",
+            "source": "The Verge",
+            "title": "Get 20% off Rover pet sitting this week",
+            "url": "https://www.theverge.com/good-deals/rover-20-off",
+        },
+        301: {
+            "category": "technology",
+            "source": "The Verge",
+            "title": "Nvidia anuncia GPU",
+            "url": "https://www.theverge.com/ai/nvidia-gpu",
+        },
+    }
+    out = enforce_selection(selected, clusters, limits=DEFAULT_LIMITS, articles_by_id=articles)
+    tech_ids = [s.cluster_id for s in out if s.category == "technology"]
+    assert tech_ids == ["0301"]
+    assert "0300" not in {s.cluster_id for s in out}
+
+
+def test_wired_rover_promo_codes_title_and_url_are_advertorial():
+    """Harvest 20260916-063006: Wired commerce post, not tech news."""
+    title = "Rover Promo Codes and Referral Deals for 2026"
+    url = "https://www.wired.com/story/rover-promo-code/"
+    title_hit, title_reason = _is_adv(
+        title, url="https://www.wired.com/story/rover-weekend-coverage"
+    )
+    assert title_hit, title_reason
+    url_hit, url_reason = _is_adv(
+        "Rover weekend coverage",
+        url=url,
+    )
+    assert url_hit, url_reason
+    assert url_reason == "url deal slug"
+
+
+def test_enforce_min_does_not_fill_wired_rover_promo_harvest_0049():
+    """Harvest 20260916-063006 cluster 0049 was min-filled into technology.
+
+    The LLM never ranked it. ``selections.json`` item 12 had
+    ``reason: Category min fill (technology): leftover harvest-feed cluster.``
+    Article 50 is the Wired Rover promo; article 76 is a weaker sibling
+    (Visible) so ALL-articles advertorial is false — fill must still reject.
+    """
+    topic = "Promo codes and referral deals for Rover and Visible in 2026"
+    rover = {
+        "category": "technology",
+        "source": "Wired",
+        "title": "Rover Promo Codes and Referral Deals for 2026",
+        "url": "https://www.wired.com/story/rover-promo-code/",
+    }
+    visible = {
+        "category": "technology",
+        "source": "Wired",
+        "title": "Visible's latest unlimited plan for 2026",
+        "url": "https://www.wired.com/story/visible-unlimited-plan/",
+    }
+    by_id = {50: rover, 76: visible}
+    cluster = NewsCluster(id="0049", topic_summary=topic, article_ids=[50, 76])
+
+    sig = cluster_signals([50, 76], by_id, SignalConfig(), topic_summary=topic)
+    assert sig["advertorial"] is False
+    assert sig["any_advertorial"] is True
+    ok, _score = cluster_is_worthy_fill(cluster, by_id)
+    assert ok is False
+
+    selected = [_story("0001", "argentina")]
+    clusters = [
+        _cluster("0001", 1, topic="macro"),
+        cluster,
+        _cluster("0050", 80, topic="Nvidia anuncia GPU"),
+    ]
+    articles = {
+        1: {
+            "category": "argentina",
+            "source": "TN",
+            "title": "dólar",
+            "url": "https://tn.com.ar/n",
+        },
+        50: rover,
+        76: visible,
+        80: {
+            "category": "technology",
+            "source": "The Verge",
+            "title": "Nvidia anuncia GPU",
+            "url": "https://www.theverge.com/ai/nvidia-gpu",
+        },
+    }
+    out = enforce_selection(selected, clusters, limits=DEFAULT_LIMITS, articles_by_id=articles)
+    tech = [s for s in out if s.category == "technology"]
+    assert [s.cluster_id for s in tech] == ["0050"]
+    assert all(
+        "Category min fill (technology): leftover harvest-feed cluster." not in s.reason
+        or s.cluster_id != "0049"
+        for s in out
+    )
+    assert "0049" not in {s.cluster_id for s in out}

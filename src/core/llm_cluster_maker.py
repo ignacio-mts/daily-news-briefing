@@ -79,7 +79,7 @@ SELECTION_USER_PROMPT = """Here is a list of news clusters (stories). Each line 
             - **Prefer high Outlets(N)** as the strongest importance signal. For Outlets(1) on foreign domestic topics, hard reject unless extraordinary (the event itself clearly moves markets, diplomacy, or regional stability).
             - **Flags: low_consequence** is a deterministic red flag (typically foreign official pay/HR). Reject unless the event itself clearly moves markets, diplomacy, or regional stability.
             - **Multi-source consensus is the strongest importance signal**: a real, important event is independently reported by SEVERAL distinct outlets (high Outlets(N)). Treat single-outlet items (Outlets(1)) with strong skepticism — they are far more likely to be advertorials, PR, niche or filler. A single-outlet story must clear a high bar (genuinely major and hard news) to be selected.
-            - **REJECT advertorial / branded / PR content**: discard product launches and commercial announcements dressed as news ("empresa X lanzó/presentó el nuevo modelo Y"), car/gadget test-drives and reviews, price guides and "cuánto cuesta/sale" service pieces, branded content, publinotas and sponsored posts. Section hints like `autos`, `branded-content`, `publinota`, `moda`, `lifestyle`, `promociones` are red flags.
+            - **REJECT advertorial / branded / PR content**: discard product launches and commercial announcements dressed as news ("empresa X lanzó/presentó el nuevo modelo Y"), car/gadget test-drives and reviews, price guides and "cuánto cuesta/sale" service pieces, branded content, publinotas and sponsored posts. HARD REJECT consumer deals, discounts, coupons, % off, promo codes, affiliate shopping, Wirecutter/Verge-style deal posts, and lifestyle-app promos (pet sitting like Rover, food delivery, Uber Eats/PedidosYa). A consumer brand in a real M&A or funding story is fine — reject the *deal/discount* framing, not every mention of the brand. Section hints like `autos`, `branded-content`, `publinota`, `moda`, `lifestyle`, `promociones`, `deals`, `coupons` are red flags.
             - **NO duplicate events**: if several clusters clearly cover the SAME underlying event, select only ONE — the best-sourced one (highest Outlets(N)) — and skip the rest. Do not fill the briefing with variations of the same story.
             - **Facts, not opinion (applies to ALL categories)**: Select reporting on events and facts. REJECT opinion pieces, editorials, op-eds, columns, analysis whose value is the author's viewpoint, hot-takes and commentary. Report what happened, not what someone thinks about it.
             - **Sports — only exceptional events (ALL categories, HARD REJECT league football)**: Include sports ONLY for truly exceptional events already in interests: World Cups, Copa Libertadores finals, key national-team results, major international club finals, Grand Slam results, Olympics, world championships. Explicit REJECT (sports noise, not a major event): local-league matches (liga local, Liga Profesional, Premier, La Liga, Serie A, Bundesliga), minor leagues, routine fixtures, match chronicles, Champions League routine summaries if not exceptional (not a final or historic milestone), transfer rumors and routine signings, Messi/CR7 filler and star gossip. If it is sports noise rather than a truly exceptional event, REJECT it — even if an Argentine club or star is involved.
@@ -112,6 +112,7 @@ def iter_selection_cluster_lines(
     """
     from src.core.story_signals import (
         SignalConfig,
+        advertorial_reason_from_text,
         cluster_signals,
         format_selection_flags,
         is_low_consequence_foreign_trivia,
@@ -143,6 +144,20 @@ def iter_selection_cluster_lines(
                 f"| Sections: {sections_str}{format_selection_flags(sig)} | Topic: {c.topic_summary}"
             )
         else:
+            topic_adv = advertorial_reason_from_text(
+                c.topic_summary, cfg.title_patterns, label="title"
+            )
+            if drop_advertorials and topic_adv:
+                dropped += 1
+                logger.info(
+                    f"Dropping advertorial cluster {c.id} ({topic_adv}): {c.topic_summary[:70]}"
+                )
+                if console:
+                    console.print(
+                        f"  [yellow]✕ advertorial dropped[/yellow] "
+                        f"[dim]({topic_adv}): {c.topic_summary[:70]}[/dim]"
+                    )
+                continue
             low, reason = is_low_consequence_foreign_trivia(c.topic_summary)
             flags = format_selection_flags(
                 {"low_consequence": low, "low_consequence_reason": reason}
