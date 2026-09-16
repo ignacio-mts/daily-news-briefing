@@ -78,6 +78,7 @@ SELECTION_USER_PROMPT = """Here is a list of news clusters (stories). Each line 
             - **REJECT foreign domestic trivia (ALL categories, including business)**: salary/compensation/pay packages of foreign officials and ministers are not "economics" just because they have a dollar figure. Also reject local bureaucratic HR, municipal politics abroad, and celebrity politicians' personal finances — unless the event itself moves markets, FX, diplomacy, or has clear Argentina/global consequence.
             - **Prefer high Outlets(N)** as the strongest importance signal. For Outlets(1) on foreign domestic topics, hard reject unless extraordinary (the event itself clearly moves markets, diplomacy, or regional stability).
             - **Flags: low_consequence** is a deterministic red flag (typically foreign official pay/HR). Reject unless the event itself clearly moves markets, diplomacy, or regional stability.
+            - **Other Flags are deterministic red flags too**: `press_release` (wire-distributed corporate PR), `service` (how-to / "cuándo cobro" / explainer title), `affiliate_disclosure` (commerce boilerplate in the body), `deal` / `affiliate_review` / `sponsored` (a commercial article inside a mixed cluster), `sports_routine` / `gossip` / `opinion` (some articles come from a noise URL section), `sports_whitelisted` (sports section, but the text names an exceptional event — judge it strictly against the sports rules below). Reject flagged clusters unless the underlying event is clearly major and independently reported by several outlets.
             - **Multi-source consensus is the strongest importance signal**: a real, important event is independently reported by SEVERAL distinct outlets (high Outlets(N)). Treat single-outlet items (Outlets(1)) with strong skepticism — they are far more likely to be advertorials, PR, niche or filler. A single-outlet story must clear a high bar (genuinely major and hard news) to be selected.
             - **REJECT advertorial / branded / PR content**: discard product launches and commercial announcements dressed as news ("empresa X lanzó/presentó el nuevo modelo Y"), car/gadget test-drives and reviews, price guides and "cuánto cuesta/sale" service pieces, branded content, publinotas and sponsored posts. HARD REJECT consumer deals, discounts, coupons, % off, promo codes, affiliate shopping, Wirecutter/Verge-style deal posts, and lifestyle-app promos (pet sitting like Rover, food delivery, Uber Eats/PedidosYa). A consumer brand in a real M&A or funding story is fine — reject the *deal/discount* framing, not every mention of the brand. Section hints like `autos`, `branded-content`, `publinota`, `moda`, `lifestyle`, `promociones`, `deals`, `coupons` are red flags.
             - **NO duplicate events**: if several clusters clearly cover the SAME underlying event, select only ONE — the best-sourced one (highest Outlets(N)) — and skip the rest. Do not fill the briefing with variations of the same story.
@@ -103,38 +104,55 @@ def iter_selection_cluster_lines(
     signal_config=None,
     drop_advertorials: bool = True,
     console: Optional["RichConsole"] = None,
+    drop_stats: Optional[Dict[str, int]] = None,
 ) -> tuple[List[str], int]:
     """Build annotated cluster lines for the selector prompt.
 
-    Returns (lines, advertorials_dropped). Advertorial clusters are omitted
-    from `lines` when `drop_advertorials` is True. Remaining lines may include
-    a Flags: low_consequence suffix for foreign official pay trivia.
+    Returns (lines, clusters_dropped). When `drop_advertorials` is True a
+    cluster is omitted from `lines` if every article is rejected by a
+    deterministic rule (consumer deal / affiliate / sponsored, noise URL
+    section such as league football, farándula, horoscope or opinion, wire
+    press release) or if it is a single-outlet service piece. Remaining
+    lines may carry a `Flags:` suffix (low_consequence, press_release,
+    service, affiliate_disclosure, partial noise/deal hits). If `drop_stats`
+    is given it receives per-reject-class drop counts.
     """
     from src.core.story_signals import (
+        REJECT_DEAL,
         SignalConfig,
-        advertorial_reason_from_text,
         cluster_signals,
+        commercial_reason_from_text,
         format_selection_flags,
         is_low_consequence_foreign_trivia,
+        service_reason_from_text,
     )
 
     cfg = signal_config or SignalConfig()
     by_id = articles_by_id or {}
     lines: List[str] = []
     dropped = 0
+
+    def _record_drop(cluster: NewsCluster, reject_class: str, reason: str) -> None:
+        nonlocal dropped
+        dropped += 1
+        if drop_stats is not None:
+            drop_stats[reject_class] = drop_stats.get(reject_class, 0) + 1
+        logger.info(
+            f"Dropping {reject_class} cluster {cluster.id} ({reason}): {cluster.topic_summary[:70]}"
+        )
+        if console:
+            from rich.markup import escape
+
+            console.print(
+                f"  [yellow]✕ {reject_class} dropped[/yellow] "
+                f"[dim]({escape(reason)}): {escape(cluster.topic_summary[:70])}[/dim]"
+            )
+
     for c in clusters:
         if by_id:
             sig = cluster_signals(c.article_ids, by_id, cfg, topic_summary=c.topic_summary)
-            if drop_advertorials and sig["advertorial"]:
-                dropped += 1
-                logger.info(
-                    f"Dropping advertorial cluster {c.id} ({sig['advertorial_reason']}): {c.topic_summary[:70]}"
-                )
-                if console:
-                    console.print(
-                        f"  [yellow]✕ advertorial dropped[/yellow] "
-                        f"[dim]({sig['advertorial_reason']}): {c.topic_summary[:70]}[/dim]"
-                    )
+            if drop_advertorials and sig["hard_drop"]:
+                _record_drop(c, sig.get("reject_class") or REJECT_DEAL, sig["hard_drop_reason"])
                 continue
             outlets = sig["sources"] or ["desconocido"]
             outlets_str = ", ".join(outlets[:6]) + (" …" if len(outlets) > 6 else "")
@@ -144,23 +162,18 @@ def iter_selection_cluster_lines(
                 f"| Sections: {sections_str}{format_selection_flags(sig)} | Topic: {c.topic_summary}"
             )
         else:
-            topic_adv = advertorial_reason_from_text(
-                c.topic_summary, cfg.title_patterns, label="title"
-            )
+            topic_adv = commercial_reason_from_text(c.topic_summary, cfg, label="title")
             if drop_advertorials and topic_adv:
-                dropped += 1
-                logger.info(
-                    f"Dropping advertorial cluster {c.id} ({topic_adv}): {c.topic_summary[:70]}"
-                )
-                if console:
-                    console.print(
-                        f"  [yellow]✕ advertorial dropped[/yellow] "
-                        f"[dim]({topic_adv}): {c.topic_summary[:70]}[/dim]"
-                    )
+                _record_drop(c, REJECT_DEAL, topic_adv)
                 continue
             low, reason = is_low_consequence_foreign_trivia(c.topic_summary)
+            topic_service = service_reason_from_text(c.topic_summary, cfg, label="title")
             flags = format_selection_flags(
-                {"low_consequence": low, "low_consequence_reason": reason}
+                {
+                    "low_consequence": low,
+                    "low_consequence_reason": reason,
+                    "any_service": bool(topic_service),
+                }
             )
             lines.append(
                 f"ClusterID: {c.id} | Outlets(?): ?{flags} | Topic: {c.topic_summary} "
@@ -585,15 +598,23 @@ class LLMClusterMaker:
         if not clusters:
             return []
 
+        drop_stats: Dict[str, int] = {}
         clusters_input, dropped = iter_selection_cluster_lines(
             clusters,
             articles_by_id=articles_by_id,
             signal_config=signal_config,
             drop_advertorials=drop_advertorials,
             console=console,
+            drop_stats=drop_stats,
         )
-        if console and dropped:
-            console.print(f"  [yellow]Dropped {dropped} advertorial/branded cluster(s) before selection.[/yellow]")
+        if dropped:
+            breakdown = ", ".join(f"{k}={v}" for k, v in sorted(drop_stats.items()))
+            logger.info(f"Dropped {dropped} cluster(s) before selection ({breakdown})")
+            if console:
+                console.print(
+                    f"  [yellow]Dropped {dropped} noise cluster(s) before selection[/yellow] "
+                    f"[dim]({breakdown})[/dim]"
+                )
 
         clusters_text = "\\n".join(clusters_input)
         interests_json = json.dumps(interests_map, indent=2, ensure_ascii=False)

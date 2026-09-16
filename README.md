@@ -17,8 +17,10 @@ Daily Briefing*), arma un PDF, lo convierte en un guión de radio y lo locuta.
 - **Fuentes configurables** por categoría (RSS con fallback a scraping web).
 - **Clustering** de noticias por similitud (embeddings locales multilingües).
 - **Deduplicación cross-day**: no repite historias de días anteriores.
-- **Selección editorial**: prioriza consenso multi-fuente, descarta advertorials
-  / branded content / notas de servicio / opinión / relleno.
+- **Selección editorial**: prioriza consenso multi-fuente; descarta en código
+  (antes del prompt) advertorials, deals/cupones, cables de prensa, patrocinados,
+  afiliados y secciones de ruido (fútbol de liga, farándula, horóscopo, opinión);
+  el relleno de mínimos exige cero banderas — mejor categoría corta que basura.
 - **Redacción** con LLM y **audio (TTS)** con voz femenina.
 - **Backends de IA intercambiables** por variables de entorno:
   - Texto (LLM): **OpenRouter** (por defecto) o **Amazon Bedrock** (Nova).
@@ -212,6 +214,15 @@ que para horario exacto conviene el Docker autohospedado.
 - **Clima** (`weather`): ubicación/coordenadas (default Buenos Aires; fuente
   [Open-Meteo](https://open-meteo.com/), sin API key).
 - **TTS** (`tts`): `backend`, voz/modelo de OpenRouter y de ElevenLabs.
+- **Señales de selección** (`selection`): listas deterministas que descartan o
+  marcan clusters antes del LLM — secciones de URL de ruido por clase
+  (`noise_sections_extra`, evaluadas sobre todos los segmentos del path),
+  lista blanca de deporte excepcional (`exceptional_sports_patterns_extra`),
+  categorías exentas (`noise_exempt_categories`), deals sin `% off`
+  (`deal_price_patterns_extra`), títulos de servicio, cables de prensa,
+  patrocinados y divulgación de afiliados. Todo opcional; los defaults viven
+  en `src/core/story_signals.py`. El relleno de mínimos (`_fill_category_mins`)
+  rechaza cualquier leftover con una bandera y deja la categoría corta.
 
 ## Deduplicación cross-day
 

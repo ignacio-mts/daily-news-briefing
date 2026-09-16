@@ -50,6 +50,54 @@ weather:
   timezone: "America/Argentina/Buenos_Aires"
   forecast_days: 4  # hoy + 3 días siguientes
 
+# Señales deterministas de selección (src/core/story_signals.py, SignalConfig).
+# Todo es opcional: sin una clave se usa el default del código. Convención:
+#   <clave>        → REEMPLAZA la lista/dict por defecto
+#   <clave>_extra  → SE SUMA al default
+# Clases de rechazo (taxonomía única): deal, affiliate_review, press_release,
+# sponsored, sports_routine, gossip, service, opinion, foreign_trivia.
+selection:
+  # S2 · Secciones de URL que se descartan ANTES del prompt, por clase. Se
+  # evalúan sobre TODOS los segmentos del path (perfil.com/noticias/deportes/…
+  # también cae). Un cluster se descarta sólo si TODOS sus artículos caen; si
+  # cae alguno, el selector ve `Flags: sports_routine (1/3 articles)`.
+  # Defaults en story_signals.DEFAULT_NOISE_SECTIONS. Ejemplo para sumar:
+  #   noise_sections_extra:
+  #     sports_routine: [ole, tyc-sports]
+  #     gossip: [pronto]
+  noise_sections_extra: {}
+  # Secciones que sólo son ruido en un host (default: cnbc.com/select,
+  # wired.com/gallery). Reemplaza el default si se define.
+  # noise_host_sections:
+  #   cnbc.com: {select: affiliate_review}
+  #   wired.com: {gallery: affiliate_review}
+  # Categorías del harvest exentas de una clase: Time Out /espectaculos/ es
+  # cartelera, no farándula; Quanta arranca notas con "How to…".
+  noise_exempt_categories:
+    gossip: [actividades]
+    service: [actividades, science]
+  # Deporte excepcional: si título/resumen/topic matchea, la nota pasa aunque
+  # venga de /deportes/ (el LLM sigue aplicando las reglas duras de fútbol).
+  # Defaults: Mundial/World Cup, final de Libertadores/Champions, Selección
+  # argentina, Juegos Olímpicos, Grand Slam, campeonato del mundo, Copa América.
+  exceptional_sports_patterns_extra: []
+  # S5 · Deals sin "% off" (EN/ES: "drops to $249", "cuotas sin interés",
+  # "hot sale"…), con veto de contexto macro (dólar, tasas, acciones, oil…).
+  deal_price_patterns_extra: []
+  deal_price_exempt_categories: [actividades]   # "tickets on sale" es cartelera
+  # Periodismo de servicio por título ("cuándo cobro", "todo lo que tenés que
+  # saber", "how to", "explained"): Flags: service; descarte sólo si Outlets(1).
+  service_title_patterns_extra: []
+  # Cables de prensa en resumen/cuerpo/autor (/PRNewswire/, GLOBE NEWSWIRE,
+  # BUSINESS WIRE, ACCESSWIRE…): descarte si TODOS los artículos son cable.
+  press_wire_patterns_extra: []
+  # Marcadores editoriales de patrocinio en el cuerpo/byline (HackerNoon
+  # "Business Blogging Program", "Brand Studio", "contenido patrocinado"…).
+  sponsored_marker_patterns_extra: []
+  # Divulgación de afiliados en el cuerpo ("we may earn a commission"): sólo
+  # bandera, salvo que el título tenga precio / review / "best X" → descarte.
+  affiliate_disclosure_patterns_extra: []
+
 categories:
   argentina:
     display_name: "Argentina"

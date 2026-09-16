@@ -12,12 +12,18 @@ of truth:
      within the category).
   4. If a configured category is below ``min_stories_per_category``, top up
      from leftover *real* clusters whose harvest category matches, ranked by
-     outlet count then article count. Skip advertorial, deal/promo, and
-     low-consequence leftovers — including mixed clusters that contain even
-     one deal/promo article (harvest 20260916-063006 cluster 0049 was
-     min-filled into technology). Never invent stories. If fewer worthy
-     leftovers exist than the floor, take what is available — do not pad
-     with junk.
+     outlet count then article count. The fill bar is deliberately stricter
+     than the pre-prompt drop: a leftover is rejected if *any* article or
+     the topic summary trips *any* deterministic signal — advertorial /
+     deal / affiliate / sponsored, a noise URL section (league football,
+     farándula, horoscope, opinion, affiliate vertical), a wire press
+     release, a service-journalism title, an affiliate disclosure in the
+     body, or foreign-trivia ``low_consequence`` (harvest 20260916-063006
+     cluster 0049 — a Wired Rover promo clustered with a weaker sibling —
+     was min-filled into technology; PR #18 closed the deal path, this
+     closes the rest). Never invent stories. If fewer worthy leftovers exist
+     than the floor, take what is available and log ``fill skipped`` —
+     a short category beats a padded one.
   5. If the list still exceeds ``global_max_stories``, trim surplus first
      (count above the per-category floor), walking ``category_order`` from
      the end so lower-priority categories give up extras before earlier ones.
@@ -123,24 +129,25 @@ def infer_cluster_category(
     return counts.most_common(1)[0][0]
 
 
-def cluster_is_worthy_fill(
+def fill_verdict(
     cluster: NewsCluster,
     articles_by_id: Optional[Dict[int, Dict[str, Any]]],
     signal_config: Optional[SignalConfig] = None,
-) -> Tuple[bool, Tuple[int, int]]:
-    """Return (ok, score) for a leftover fill candidate.
+) -> Tuple[bool, Tuple[int, int], str]:
+    """Return (ok, score, reject_reason) for a leftover fill candidate.
 
     Score is ``(distinct_outlets, article_count)`` so better-sourced clusters
-    are preferred. Advertorial and low-consequence clusters are rejected.
-
-    Fill is stricter than the LLM pre-drop: a leftover is rejected if *any*
-    article (or the topic summary) is a deal/promo/advertorial, not only
-    when every article is. Category mins must never be padded with Wired-
-    style commerce leftovers that got clustered with a weaker sibling.
+    are preferred. The bar is the strict ``fill_reject`` aggregate from
+    ``cluster_signals``: any commercial article, any noise-section article
+    (sports / gossip / service / opinion / affiliate vertical), any wire
+    press release, any service-journalism title, an affiliate disclosure in
+    the body, a deal-framed topic summary, or a ``low_consequence`` hit all
+    disqualify the cluster. Annotation-only flags that the LLM is trusted to
+    weigh are *not* good enough for a leftover the LLM never ranked.
     """
     article_count = len(cluster.article_ids)
     if not articles_by_id:
-        return True, (0, article_count)
+        return True, (0, article_count), ""
     cfg = signal_config or SignalConfig()
     sig = cluster_signals(
         cluster.article_ids,
@@ -148,13 +155,23 @@ def cluster_is_worthy_fill(
         cfg,
         topic_summary=cluster.topic_summary,
     )
-    if (
-        sig["advertorial"]
-        or sig.get("any_advertorial")
-        or sig["low_consequence"]
-    ):
-        return False, (0, article_count)
-    return True, (int(sig["source_count"]), article_count)
+    if sig.get("fill_reject"):
+        reason = sig.get("fill_reject_reason") or sig.get("hard_drop_reason") or "red flag"
+        cls = sig.get("fill_reject_class") or sig.get("reject_class")
+        if cls:
+            reason = f"{cls}: {reason}"
+        return False, (0, article_count), reason
+    return True, (int(sig["source_count"]), article_count), ""
+
+
+def cluster_is_worthy_fill(
+    cluster: NewsCluster,
+    articles_by_id: Optional[Dict[int, Dict[str, Any]]],
+    signal_config: Optional[SignalConfig] = None,
+) -> Tuple[bool, Tuple[int, int]]:
+    """Return (ok, score) for a leftover fill candidate (see ``fill_verdict``)."""
+    ok, score, _reason = fill_verdict(cluster, articles_by_id, signal_config)
+    return ok, score
 
 
 def enforce_selection(
@@ -237,20 +254,35 @@ def _fill_category_mins(
     articles_by_id: Optional[Dict[int, Dict[str, Any]]],
     signal_config: Optional[SignalConfig] = None,
 ) -> List[SelectedStory]:
-    """Top up short categories from leftover harvest-category clusters."""
+    """Top up short categories from leftover harvest-category clusters.
+
+    Only leftovers that clear ``fill_verdict`` are candidates. When a
+    category stays below its floor because every leftover was rejected, the
+    rejections are logged (``fill skipped``) so the run can be audited;
+    the category is left short rather than padded.
+    """
     result = list(selected)
     selected_ids = {s.cluster_id for s in result}
     counts: Counter[str] = Counter(s.category for s in result)
 
     candidates_by_cat: Dict[str, List[Tuple[Tuple[int, int], NewsCluster]]] = defaultdict(list)
+    rejected_by_cat: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
     for cluster in clusters:
         if cluster.id in selected_ids:
             continue
         cat = infer_cluster_category(cluster, articles_by_id)
         if not cat:
             continue
-        ok, score = cluster_is_worthy_fill(cluster, articles_by_id, signal_config)
+        ok, score, reason = fill_verdict(cluster, articles_by_id, signal_config)
         if not ok:
+            rejected_by_cat[cat].append((cluster.id, reason))
+            logger.info(
+                "Fill candidate %s rejected for %s (%s): %s",
+                cluster.id,
+                cat,
+                reason,
+                (cluster.topic_summary or "")[:80],
+            )
             continue
         candidates_by_cat[cat].append((score, cluster))
 
@@ -260,11 +292,11 @@ def _fill_category_mins(
     floor_cats = list(limits.category_order)
     extra = [
         cat
-        for cat in list(counts.keys()) + list(candidates_by_cat.keys())
+        for cat in list(counts.keys()) + list(candidates_by_cat.keys()) + list(rejected_by_cat.keys())
         if cat not in floor_cats
     ]
     # Configured order first so later categories are filled, not skipped.
-    for cat in floor_cats + extra:
+    for cat in dict.fromkeys(floor_cats + extra):
         floor = limits.floor_for(cat)
         cap = limits.cap_for(cat)
         pool = candidates_by_cat.get(cat) or []
@@ -286,6 +318,16 @@ def _fill_category_mins(
                 cat,
                 cluster.id,
                 (cluster.topic_summary or "")[:80],
+            )
+        if counts[cat] < floor and counts[cat] < cap:
+            rejected = rejected_by_cat.get(cat) or []
+            logger.info(
+                "Fill skipped for %s: %d/%d, no worthy leftovers (%d rejected: %s)",
+                cat,
+                counts[cat],
+                floor,
+                len(rejected),
+                "; ".join(f"{cid} [{why}]" for cid, why in rejected[:5]) or "none available",
             )
     return result
 
