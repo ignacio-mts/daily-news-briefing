@@ -20,7 +20,14 @@ Daily Briefing*), arma un PDF, lo convierte en un guión de radio y lo locuta.
 - **Selección editorial**: prioriza consenso multi-fuente; descarta en código
   (antes del prompt) advertorials, deals/cupones, cables de prensa, patrocinados,
   afiliados y secciones de ruido (fútbol de liga, farándula, horóscopo, opinión);
-  el relleno de mínimos exige cero banderas — mejor categoría corta que basura.
+  el LLM que nombra cada cluster también devuelve su **género** (deal, review,
+  howto, press_release, sponsored, sports, gossip, opinion / news, paper,
+  advisory…) leído de los títulos crudos, antes de "lavar" el clickbait, y los
+  géneros basura con confianza alta caen antes de la selección; el relleno de
+  mínimos exige cero banderas — mejor categoría corta que basura.
+- **Medición**: etiquetado ✓/✗ de lo seleccionado (`labels.jsonl` junto a cada
+  corrida) y KPI de precisión por origen (LLM vs relleno) y categoría, ver
+  [Etiquetar la selección](#etiquetar-la-selección-golden-set-y-precisión).
 - **Redacción** con LLM y **audio (TTS)** con voz femenina.
 - **Backends de IA intercambiables** por variables de entorno:
   - Texto (LLM): **OpenRouter** (por defecto) o **Amazon Bedrock** (Nova).
@@ -220,9 +227,64 @@ que para horario exacto conviene el Docker autohospedado.
   lista blanca de deporte excepcional (`exceptional_sports_patterns_extra`),
   categorías exentas (`noise_exempt_categories`), deals sin `% off`
   (`deal_price_patterns_extra`), títulos de servicio, cables de prensa,
-  patrocinados y divulgación de afiliados. Todo opcional; los defaults viven
-  en `src/core/story_signals.py`. El relleno de mínimos (`_fill_category_mins`)
-  rechaza cualquier leftover con una bandera y deja la categoría corta.
+  patrocinados y divulgación de afiliados, y el **género del naming**
+  (`genre_hard_drop`: qué géneros caen antes del prompt;
+  `genre_drop_min_confidence`: confianza mínima, default `0.8` — por debajo
+  sólo marca `Flags: genre=…` y bloquea el relleno). Todo opcional; los
+  defaults viven en `src/core/story_signals.py`. El relleno de mínimos
+  (`_fill_category_mins`) rechaza cualquier leftover con una bandera (incluido
+  un género negativo con cualquier confianza) y deja la categoría corta;
+  entre leftovers limpios con los mismos medios, prefiere `paper` /
+  `advisory` / `investigation`.
+
+## Etiquetar la selección (golden set y precisión)
+
+"Sigue entrando basura" no es un número. Este flujo le pone uno: cada mañana,
+3–5 minutos para marcar ✓/✗ las historias que entraron al briefing, y un
+reporte que dice **precisión = ✓ / etiquetadas** y, sobre todo, **por dónde
+entró la basura**: si la nominó el LLM (`llm`) o la metió el relleno de
+mínimos (`fill`). Con eso se decide qué tocar (prompt/género vs. bar del
+relleno) y se mide si cada cambio ayudó. Las etiquetas quedan en
+`workspace/raw_news/<ts>/labels.jsonl`, una línea JSON por historia, al lado
+de la corrida; cada línea guarda título crudo, URL, medios, `reason`, origen
+y género, así sirve aunque después se borren los artículos.
+
+```bash
+# 1) Ver qué entró hoy (última corrida): título crudo, medios, origen, género
+uv run python -m src.tools.label_selection list
+
+# 2) Etiquetar. Interactivo: Enter = ✓ · x = ✗ (pide la clase) · x deal = ✗ deal
+#    · s = saltear · q = salir. Sólo pregunta las que faltan.
+uv run python -m src.tools.label_selection label
+
+#    …o sin interacción (ideal por SSH, o para un agente): ID=ok | ID=junk | ID=<clase>[:nota]
+uv run python -m src.tools.label_selection label --dir 20260916-063006 \
+  --set 0012=ok --set 0049=deal:promo de Wired --set 0031=press_release
+
+# 3) Precisión de la corrida, o acumulada de todas las corridas etiquetadas
+uv run python -m src.tools.label_selection report
+uv run python -m src.tools.label_selection report --all        # agrega --json para scripts
+```
+
+Clases de ✗ (la misma taxonomía que usan los filtros de código): `deal`,
+`affiliate_review`, `press_release`, `sponsored`, `sports_routine`, `gossip`,
+`service`, `opinion`, `foreign_trivia`, `stale`, `duplicate`, más
+`irrelevant` (no es basura, pero no valía el minuto del lector).
+
+El reporte muestra precisión total, por origen (`llm` / `fill`), por categoría,
+✗ por clase, y qué tan bien el género del naming (S4) coincidió con la etiqueta
+humana: cuántas ✗ tenían género positivo (misses del clasificador, candidatas a
+regex o prompt) y cuántas historias con género negativo entraron igual.
+Objetivo inicial: ≥ 90 % (≤ 2 basuras en 24). Si la mayoría de las ✗ es
+`fill`, el problema es el bar del relleno; si es `llm`, el prompt/género.
+
+**En el NAS (Docker):** el `workspace` es un volumen del host, así que se
+puede etiquetar desde afuera del contenedor con el repo clonado
+(`uv run python -m src.tools.label_selection …`) o adentro con
+`docker compose run --rm news-briefing uv run python -m src.tools.label_selection label`.
+Desde la Mac por SSH: `ssh <tu-servidor> 'cd news-briefing && uv run python -m src.tools.label_selection list'`
+y después `label --set …` con los IDs que se vean. También hay atajos
+`make label DIR=…` y `make precision`.
 
 ## Deduplicación cross-day
 
@@ -236,10 +298,11 @@ publicado en días recientes. Con Docker, ese archivo persiste en el volumen
 Cada corrida crea `workspace/raw_news/{timestamp}/` con:
 
 ```
-clusters.json
+clusters.json              # incluye genre / genre_confidence por cluster (S4)
 selections.json
 redactions.json
 weather.json               # opcional (si Open-Meteo respondió)
+labels.jsonl               # opcional: etiquetas ✓/✗ del lector (ver "Etiquetar la selección")
 radio_script.txt
 briefing_{timestamp}.pdf
 briefing_audio_{timestamp}.mp3

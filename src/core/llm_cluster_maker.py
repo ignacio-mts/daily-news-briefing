@@ -2,7 +2,7 @@ import os
 import logging
 import json
 from typing import List, Dict, Any, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import PydanticOutputParser
 import time
@@ -16,9 +16,35 @@ from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, BarColumn, TextColumn, TimeElapsedColumn
 
 from src.core.provider_pool import ProviderEntry, ProviderPool, is_rate_limit_error, build_provider_pool, recommended_max_workers
+from src.core.story_signals import (
+    GENRES,
+    GENRE_OTHER,
+    normalize_confidence,
+    normalize_genre,
+)
 
 # Setup logging
 logger = logging.getLogger("news_briefing")
+
+_GENRE_FIELD_DESCRIPTION = (
+    "Coarse genre of the cluster, one of: " + ", ".join(GENRES) + ". "
+    "`deal` = consumer discount / coupon / price drop / promo code / referral bonus, even if phrased as news; "
+    "`review` = product test, hands-on, buying guide or 'best X' list; "
+    "`howto` = tutorial, explainer, 'how to' / 'cuándo cobro' / 'todo lo que tenés que saber' service piece; "
+    "`press_release` = wire-distributed corporate announcement (PRNewswire, GlobeNewswire, Business Wire) with no independent reporting; "
+    "`sponsored` = paid / branded / partner content or advertorial; "
+    "`sports` = match report, fixture, transfer or any sports item; "
+    "`gossip` = celebrity, reality TV, farándula, human-interest filler; "
+    "`opinion` = op-ed, column, editorial; "
+    "`analysis` = reported explanatory analysis of a real event; "
+    "`paper` = scientific paper or study; `advisory` = security advisory / CVE / CISA alert; "
+    "`investigation` = investigative journalism with findings; "
+    "`event` = concert, show, exhibition or festival announcement (including ticket dates); "
+    "`news` = ordinary factual reporting of something that happened; `other` = none of the above."
+)
+_GENRE_CONFIDENCE_DESCRIPTION = (
+    "Your confidence in `genre` as a number from 0.0 to 1.0. Use >= 0.8 only when the titles make the genre obvious."
+)
 
 # --- Data Models ---
 class ArticleRef(BaseModel):
@@ -29,6 +55,20 @@ class NewsCluster(BaseModel):
     id: str = Field(description="Unique 4-digit ID for the cluster (e.g., '0001')")
     topic_summary: str = Field(description="Brief 1-sentence summary of what this group of articles is about")
     article_ids: List[int] = Field(description="List of article IDs belonging to this cluster")
+    # S4 — genre captured in the naming call, before the summary is laundered.
+    # Defaults keep clusters.json files written before this field loadable.
+    genre: str = Field(default=GENRE_OTHER, description=_GENRE_FIELD_DESCRIPTION)
+    genre_confidence: float = Field(default=0.0, ge=0.0, le=1.0, description=_GENRE_CONFIDENCE_DESCRIPTION)
+
+    @field_validator("genre", mode="before")
+    @classmethod
+    def _norm_genre(cls, v: Any) -> str:
+        return normalize_genre(v)
+
+    @field_validator("genre_confidence", mode="before")
+    @classmethod
+    def _norm_conf(cls, v: Any) -> float:
+        return normalize_confidence(v)
 
 class ClusterList(BaseModel):
     clusters: List[NewsCluster] = Field(description="List of identified news clusters")
@@ -36,9 +76,42 @@ class ClusterList(BaseModel):
 class ClusterSummaryItem(BaseModel):
     cluster_label: int = Field(description="The integer label of the cluster")
     topic_summary: str = Field(description="Clear, factual 1-sentence summary without clickbait")
+    genre: str = Field(default=GENRE_OTHER, description=_GENRE_FIELD_DESCRIPTION)
+    genre_confidence: float = Field(default=0.0, ge=0.0, le=1.0, description=_GENRE_CONFIDENCE_DESCRIPTION)
+
+    @field_validator("genre", mode="before")
+    @classmethod
+    def _norm_genre(cls, v: Any) -> str:
+        return normalize_genre(v)
+
+    @field_validator("genre_confidence", mode="before")
+    @classmethod
+    def _norm_conf(cls, v: Any) -> float:
+        return normalize_confidence(v)
 
 class BatchClusterSummaries(BaseModel):
     summaries: List[ClusterSummaryItem] = Field(description="Summaries for each cluster in the batch")
+
+
+# Naming prompt (S4). Exposed so tests can assert the genre instructions
+# without a live LLM. Keep in sync with _get_batch_cluster_summaries.
+NAMING_SYSTEM_PROMPT = (
+    "You are an expert News Editor. For each cluster below, write a clear, factual "
+    "1-sentence summary of what the story is about. Remove all clickbait language, "
+    "vague teasers, and sensationalism. Use the cluster_label exactly as provided.\n\n"
+    "Also classify the GENRE of each cluster from the RAW titles and summaries, BEFORE "
+    "you neutralise them — the summary must not hide what kind of item this is. "
+    "A deal / coupon / price-drop / promo-code / referral post is `deal` even if it is phrased "
+    "as company news; a product test, hands-on or 'best X' list is `review`; a tutorial or "
+    "'how to' / 'everything you need to know' / 'cuándo cobro' piece is `howto`; a wire-service "
+    "corporate announcement is `press_release`; paid or branded content is `sponsored`; a league "
+    "match report, fixture or transfer item is `sports`; celebrity / reality / farándula filler is "
+    "`gossip`; an op-ed or column is `opinion`. Real reporting of an event is `news`; a scientific "
+    "paper is `paper`; a security advisory or CVE alert is `advisory`; investigative journalism with "
+    "findings is `investigation`; a concert / show / exhibition announcement (ticket dates included) "
+    "is `event`. Report `genre_confidence` from 0.0 to 1.0 and use 0.8 or more only when the raw "
+    "titles make the genre obvious."
+)
 
 class SelectedStory(BaseModel):
     cluster_id: str = Field(description="The ID of the selected cluster")
@@ -59,7 +132,7 @@ SELECTION_SYSTEM_PROMPT = (
     "Diversify the briefing across the configured categories; do not collapse everything into argentina."
 )
 
-SELECTION_USER_PROMPT = """Here is a list of news clusters (stories). Each line shows the ClusterID, how many distinct outlets cover it (Outlets(N) with their names), the URL sections, optional Flags (e.g. low_consequence), and a Topic summary.
+SELECTION_USER_PROMPT = """Here is a list of news clusters (stories). Each line shows the ClusterID, how many distinct outlets cover it (Outlets(N) with their names), the URL sections, optional Flags (e.g. low_consequence), an optional Genre (paper, advisory, investigation, analysis, event — classified from the raw headlines before they were summarised), and a Topic summary.
 
             Task:
             1. **Per-category bounds + a hard global ceiling of {global_max} stories**: walk {category_order} and select stories in every category that has worthy clusters. Target at least {min_per_category} stories per category when worthy clusters exist; hard cap at most {max_per_category} per category (some categories may allow a slightly higher override). Do not pad a category with junk just to hit the minimum. Do NOT dump everything into `argentina` to hit a total — later categories must not be starved. If the worthy pool would exceed {global_max}, keep the per-category floors and drop surplus from later/lower-priority categories first.
@@ -78,7 +151,8 @@ SELECTION_USER_PROMPT = """Here is a list of news clusters (stories). Each line 
             - **REJECT foreign domestic trivia (ALL categories, including business)**: salary/compensation/pay packages of foreign officials and ministers are not "economics" just because they have a dollar figure. Also reject local bureaucratic HR, municipal politics abroad, and celebrity politicians' personal finances — unless the event itself moves markets, FX, diplomacy, or has clear Argentina/global consequence.
             - **Prefer high Outlets(N)** as the strongest importance signal. For Outlets(1) on foreign domestic topics, hard reject unless extraordinary (the event itself clearly moves markets, diplomacy, or regional stability).
             - **Flags: low_consequence** is a deterministic red flag (typically foreign official pay/HR). Reject unless the event itself clearly moves markets, diplomacy, or regional stability.
-            - **Other Flags are deterministic red flags too**: `press_release` (wire-distributed corporate PR), `service` (how-to / "cuándo cobro" / explainer title), `affiliate_disclosure` (commerce boilerplate in the body), `deal` / `affiliate_review` / `sponsored` (a commercial article inside a mixed cluster), `sports_routine` / `gossip` / `opinion` (some articles come from a noise URL section), `sports_whitelisted` (sports section, but the text names an exceptional event — judge it strictly against the sports rules below). Reject flagged clusters unless the underlying event is clearly major and independently reported by several outlets.
+            - **Other Flags are deterministic red flags too**: `press_release` (wire-distributed corporate PR), `service` (how-to / "cuándo cobro" / explainer title), `affiliate_disclosure` (commerce boilerplate in the body), `deal` / `affiliate_review` / `sponsored` (a commercial article inside a mixed cluster), `sports_routine` / `gossip` / `opinion` (some articles come from a noise URL section), `sports_whitelisted` (sports section, but the text names an exceptional event — judge it strictly against the sports rules below), `genre=deal|review|howto|press_release|sponsored|sports|gossip|opinion (confidence)` (the editor that read the RAW headlines classified the cluster as that genre; the Topic summary may read like news anyway — trust the genre). Reject flagged clusters unless the underlying event is clearly major and independently reported by several outlets.
+            - **Genre: paper / advisory / investigation are primary sources**: a Nature paper, a CISA advisory or an ICIJ investigation is Outlets(1) by nature. Do not apply Outlets(1) skepticism to them — judge them on substance and novelty for this reader. `Genre: analysis` is reported analysis (acceptable if factual); `Genre: event` is a cultural listing (only for `actividades`).
             - **Multi-source consensus is the strongest importance signal**: a real, important event is independently reported by SEVERAL distinct outlets (high Outlets(N)). Treat single-outlet items (Outlets(1)) with strong skepticism — they are far more likely to be advertorials, PR, niche or filler. A single-outlet story must clear a high bar (genuinely major and hard news) to be selected.
             - **REJECT advertorial / branded / PR content**: discard product launches and commercial announcements dressed as news ("empresa X lanzó/presentó el nuevo modelo Y"), car/gadget test-drives and reviews, price guides and "cuánto cuesta/sale" service pieces, branded content, publinotas and sponsored posts. HARD REJECT consumer deals, discounts, coupons, % off, promo codes, affiliate shopping, Wirecutter/Verge-style deal posts, and lifestyle-app promos (pet sitting like Rover, food delivery, Uber Eats/PedidosYa). A consumer brand in a real M&A or funding story is fine — reject the *deal/discount* framing, not every mention of the brand. Section hints like `autos`, `branded-content`, `publinota`, `moda`, `lifestyle`, `promociones`, `deals`, `coupons` are red flags.
             - **NO duplicate events**: if several clusters clearly cover the SAME underlying event, select only ONE — the best-sourced one (highest Outlets(N)) — and skip the rest. Do not fill the briefing with variations of the same story.
@@ -112,10 +186,14 @@ def iter_selection_cluster_lines(
     cluster is omitted from `lines` if every article is rejected by a
     deterministic rule (consumer deal / affiliate / sponsored, noise URL
     section such as league football, farándula, horoscope or opinion, wire
-    press release) or if it is a single-outlet service piece. Remaining
-    lines may carry a `Flags:` suffix (low_consequence, press_release,
-    service, affiliate_disclosure, partial noise/deal hits). If `drop_stats`
-    is given it receives per-reject-class drop counts.
+    press release), if it is a single-outlet service piece, or if the naming
+    model classified it with a confident hard-drop genre (S4: deal, review,
+    howto, sponsored, gossip; sports unless exceptional; press_release unless
+    two or more outlets). Remaining lines may carry a `Genre:` segment for
+    primary-source / analysis / event genres and a `Flags:` suffix
+    (low_consequence, press_release, service, affiliate_disclosure, partial
+    noise/deal hits, `genre=…` for a negative genre that was not dropped). If
+    `drop_stats` is given it receives per-reject-class drop counts.
     """
     from src.core.story_signals import (
         REJECT_DEAL,
@@ -123,6 +201,9 @@ def iter_selection_cluster_lines(
         cluster_signals,
         commercial_reason_from_text,
         format_selection_flags,
+        format_selection_genre,
+        genre_verdict,
+        is_exceptional_sport,
         is_low_consequence_foreign_trivia,
         service_reason_from_text,
     )
@@ -150,7 +231,14 @@ def iter_selection_cluster_lines(
 
     for c in clusters:
         if by_id:
-            sig = cluster_signals(c.article_ids, by_id, cfg, topic_summary=c.topic_summary)
+            sig = cluster_signals(
+                c.article_ids,
+                by_id,
+                cfg,
+                topic_summary=c.topic_summary,
+                genre=c.genre,
+                genre_confidence=c.genre_confidence,
+            )
             if drop_advertorials and sig["hard_drop"]:
                 _record_drop(c, sig.get("reject_class") or REJECT_DEAL, sig["hard_drop_reason"])
                 continue
@@ -159,38 +247,82 @@ def iter_selection_cluster_lines(
             sections_str = ", ".join(sig["sections"][:4]) if sig["sections"] else "—"
             lines.append(
                 f"ClusterID: {c.id} | Outlets({sig['source_count']}): {outlets_str} "
-                f"| Sections: {sections_str}{format_selection_flags(sig)} | Topic: {c.topic_summary}"
+                f"| Sections: {sections_str}{format_selection_genre(sig)}{format_selection_flags(sig)} "
+                f"| Topic: {c.topic_summary}"
             )
         else:
             topic_adv = commercial_reason_from_text(c.topic_summary, cfg, label="title")
             if drop_advertorials and topic_adv:
                 _record_drop(c, REJECT_DEAL, topic_adv)
                 continue
+            gv = genre_verdict(
+                c.genre,
+                c.genre_confidence,
+                cfg,
+                source_count=0,
+                exceptional_sport=is_exceptional_sport(c.topic_summary, cfg=cfg),
+            )
+            if drop_advertorials and gv.hard_drop and gv.reject_class:
+                _record_drop(c, gv.reject_class, gv.reason)
+                continue
             low, reason = is_low_consequence_foreign_trivia(c.topic_summary)
             topic_service = service_reason_from_text(c.topic_summary, cfg, label="title")
-            flags = format_selection_flags(
-                {
-                    "low_consequence": low,
-                    "low_consequence_reason": reason,
-                    "any_service": bool(topic_service),
-                }
-            )
+            sig_lite = {
+                "low_consequence": low,
+                "low_consequence_reason": reason,
+                "any_service": bool(topic_service),
+                "genre": gv.genre,
+                "genre_confidence": gv.confidence,
+                "genre_reject_class": gv.reject_class,
+                "genre_hard_drop": gv.hard_drop,
+                "sports_whitelisted": gv.sports_whitelisted,
+            }
             lines.append(
-                f"ClusterID: {c.id} | Outlets(?): ?{flags} | Topic: {c.topic_summary} "
+                f"ClusterID: {c.id} | Outlets(?): ?{format_selection_genre(sig_lite)}"
+                f"{format_selection_flags(sig_lite)} | Topic: {c.topic_summary} "
                 f"(articles: {len(c.article_ids)})"
             )
     return lines, dropped
 
 
+def summaries_from_batch_result(
+    result: BatchClusterSummaries, batch: Dict[int, Any]
+) -> Dict[int, ClusterSummaryItem]:
+    """Keep only the labels we asked for; first answer per label wins."""
+    out: Dict[int, ClusterSummaryItem] = {}
+    for item in result.summaries:
+        if item.cluster_label in batch and item.cluster_label not in out:
+            out[item.cluster_label] = item
+    return out
+
+
+def fallback_summary_item(label: int, articles: List[Dict[str, Any]]) -> ClusterSummaryItem:
+    """Title-based fallback when the naming call failed twice: genre unknown."""
+    raw_title = (articles[0].get("title") or "").strip() if articles else ""
+    return ClusterSummaryItem(
+        cluster_label=label,
+        topic_summary=raw_title[:160] if raw_title else "Noticia sin título",
+        genre=GENRE_OTHER,
+        genre_confidence=0.0,
+    )
+
+
 def load_all_articles(base_path: str) -> List[Dict[str, Any]]:
-    """Loads all JSON articles from all categories, returning them with a temporary numeric ID."""
+    """Loads all JSON articles from all categories, returning them with a temporary numeric ID.
+
+    Only ``<category>/<source>/*.json`` files are articles; the pipeline's own
+    state files at the root of the run dir are skipped so a resumed
+    ``select`` / ``redact`` (or the labelling tool) sees the same ``temp_id``
+    numbering the ``cluster`` stage used (``weather.json`` used to shift every
+    id by one — docs/IMPROVEMENT_REVIEW.md D6).
+    """
     articles = []
     if not os.path.exists(base_path):
         logger.warning(f"Base path not found: {base_path}")
         return []
 
     id_counter = 1
-    ignore_files = {"clusters.json", "selections.json", "redactions.json"}
+    ignore_files = {"clusters.json", "selections.json", "redactions.json", "weather.json", "run_report.json"}
     for root, _, files in os.walk(base_path):
         for file in files:
             if file.endswith(".json") and file not in ignore_files:
@@ -231,8 +363,14 @@ class LLMClusterMaker:
                     raise e
         raise Exception("Max retries exceeded for rate limit.")
 
-    def _get_batch_cluster_summaries(self, batch: Dict[int, List[Dict[str, Any]]]) -> Dict[int, str]:
-        """Generate 1-sentence summaries for a batch of clusters in a single LLM call.
+    def _get_batch_cluster_summaries(
+        self, batch: Dict[int, List[Dict[str, Any]]]
+    ) -> Dict[int, ClusterSummaryItem]:
+        """Name + classify a batch of clusters in a single LLM call.
+
+        Returns ``{cluster_label: ClusterSummaryItem}`` — the 1-sentence
+        ``topic_summary`` plus the S4 ``genre`` / ``genre_confidence`` read
+        from the raw titles before they were neutralised.
 
         Routing via _ProviderPool:
           - Try the active provider. On 429 → rotate to the next one immediately.
@@ -244,11 +382,7 @@ class LLMClusterMaker:
         """
         parser = PydanticOutputParser(pydantic_object=BatchClusterSummaries)
         prompt = ChatPromptTemplate.from_messages([
-            ("system", (
-                "You are an expert News Editor. For each cluster below, write a clear, factual "
-                "1-sentence summary of what the story is about. Remove all clickbait language, "
-                "vague teasers, and sensationalism. Use the cluster_label exactly as provided."
-            )),
+            ("system", NAMING_SYSTEM_PROMPT),
             ("user", (
                 "Here are the clusters:\n\n"
                 "{clusters_text}\n\n"
@@ -269,13 +403,9 @@ class LLMClusterMaker:
             "format_instructions": parser.get_format_instructions(),
         }
 
-        def _invoke(provider: ProviderEntry) -> Dict[int, str]:
+        def _invoke(provider: ProviderEntry) -> Dict[int, ClusterSummaryItem]:
             result = (prompt | provider.llm | parser).invoke(invoke_input)
-            return {
-                item.cluster_label: item.topic_summary
-                for item in result.summaries
-                if item.cluster_label in batch
-            }
+            return summaries_from_batch_result(result, batch)
 
         return self._pool.invoke(_invoke, error_prefix="Batch cluster summaries: ")
 
@@ -473,8 +603,8 @@ class LLMClusterMaker:
                     f"→ [yellow]{n_batches}[/yellow] batch(es) of up to {BATCH_SIZE}"
                 )
 
-            # Dict to collect label → summary across all batches
-            summaries_map: Dict[int, str] = {}
+            # Dict to collect label → (summary, genre) across all batches
+            summaries_map: Dict[int, ClusterSummaryItem] = {}
 
             # Size concurrency to the key's OpenRouter allowance (~1 req/s per
             # USD of balance) instead of a fixed 3, falling back to 3 if it
@@ -542,21 +672,24 @@ class LLMClusterMaker:
                             f"  [yellow]⚠ {len(still_missing)} cluster(s) using fallback titles[/yellow]"
                         )
                     for label in still_missing:
-                        arts = clusters_dict[label]
-                        raw_title = (arts[0].get("title") or "").strip() if arts else ""
-                        summaries_map[label] = raw_title[:160] if raw_title else "Noticia sin título"
+                        summaries_map[label] = fallback_summary_item(label, clusters_dict[label])
 
             for label, cluster_arts in clusters_dict.items():
                 art_ids = [a['temp_id'] for a in cluster_arts]
-                summary = summaries_map[label]
+                item = summaries_map[label]
                 nc = NewsCluster(
                     id="TEMP",
-                    topic_summary=summary,
-                    article_ids=art_ids
+                    topic_summary=item.topic_summary,
+                    article_ids=art_ids,
+                    genre=item.genre,
+                    genre_confidence=item.genre_confidence,
                 )
                 all_clusters.append(nc)
                 if console:
-                    console.print(f"     [dim]• {summary[:80]} ({len(art_ids)} articles)[/dim]")
+                    genre_txt = f" [{item.genre} {item.genre_confidence:.1f}]" if item.genre != GENRE_OTHER else ""
+                    console.print(
+                        f"     [dim]• {item.topic_summary[:80]} ({len(art_ids)} articles){genre_txt}[/dim]"
+                    )
                 
         # 4. Sanitize IDs to 4-digit format sequentially across ALL categories
         for idx, cluster in enumerate(all_clusters, start=1):

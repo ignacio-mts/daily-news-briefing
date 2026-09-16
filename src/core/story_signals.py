@@ -31,6 +31,24 @@ be classified consistently (docs/IMPROVEMENT_REVIEW.md §S2):
 ``opinion``          op-eds, columns, editorials
 ``foreign_trivia``   foreign official pay / HR (annotation only)
 ``stale``, ``duplicate``  reserved for dedup / cross-category linking
+
+Genre (S4)
+----------
+The cluster-naming LLM call is the only place a model sees the raw titles
+and summaries of a cluster *before* it rewrites them "without clickbait".
+That rewrite launders exactly the genre markers the selector needs ("Get
+20% off Rover" → "Rover expands its referral program"). So the same call
+also returns a coarse ``genre`` plus a ``genre_confidence`` in [0, 1]; both
+persist in ``clusters.json``. Negative genres map onto the reject taxonomy
+above (``GENRE_REJECT_CLASS``) so S2/S3/S5 and the genre agree: a
+high-confidence ``deal`` / ``review`` / ``howto`` / ``sponsored`` /
+``gossip`` is hard-dropped before the selector prompt, ``sports`` too unless
+the text names an exceptional event, ``press_release`` unless two or more
+outlets carry it; any negative genre (any confidence) fails the strict
+min-fill bar and is annotated ``Flags: genre=…``. ``opinion`` only
+annotates (small models confuse it with ``analysis``). ``paper`` /
+``advisory`` / ``investigation`` are primary sources: they never reject
+and get a small min-fill preference.
 """
 from __future__ import annotations
 
@@ -81,6 +99,184 @@ HARD_DROP_CLASSES = frozenset(
         REJECT_OPINION,
     }
 )
+
+# --- Genre (S4) -----------------------------------------------------------
+GENRE_NEWS = "news"
+GENRE_PAPER = "paper"
+GENRE_ADVISORY = "advisory"
+GENRE_INVESTIGATION = "investigation"
+GENRE_ANALYSIS = "analysis"
+GENRE_EVENT = "event"
+GENRE_OTHER = "other"
+GENRE_DEAL = "deal"
+GENRE_REVIEW = "review"
+GENRE_HOWTO = "howto"
+GENRE_PRESS_RELEASE = "press_release"
+GENRE_SPONSORED = "sponsored"
+GENRE_SPORTS = "sports"
+GENRE_GOSSIP = "gossip"
+GENRE_OPINION = "opinion"
+
+GENRES: Tuple[str, ...] = (
+    GENRE_NEWS,
+    GENRE_PAPER,
+    GENRE_ADVISORY,
+    GENRE_INVESTIGATION,
+    GENRE_ANALYSIS,
+    GENRE_EVENT,
+    GENRE_DEAL,
+    GENRE_REVIEW,
+    GENRE_HOWTO,
+    GENRE_PRESS_RELEASE,
+    GENRE_SPONSORED,
+    GENRE_SPORTS,
+    GENRE_GOSSIP,
+    GENRE_OPINION,
+    GENRE_OTHER,
+)
+
+# Primary-source genres: Outlets(1) is expected, never a red flag.
+PRIMARY_GENRES = frozenset({GENRE_PAPER, GENRE_ADVISORY, GENRE_INVESTIGATION})
+
+# Genres worth showing to the selector as `Genre: …` (never as a red flag).
+SELECTION_LINE_GENRES = frozenset(
+    {GENRE_PAPER, GENRE_ADVISORY, GENRE_INVESTIGATION, GENRE_ANALYSIS, GENRE_EVENT}
+)
+
+# Negative genre → reject class of the shared taxonomy.
+GENRE_REJECT_CLASS: Dict[str, str] = {
+    GENRE_DEAL: REJECT_DEAL,
+    GENRE_REVIEW: REJECT_AFFILIATE_REVIEW,
+    GENRE_HOWTO: REJECT_SERVICE,
+    GENRE_PRESS_RELEASE: REJECT_PRESS_RELEASE,
+    GENRE_SPONSORED: REJECT_SPONSORED,
+    GENRE_SPORTS: REJECT_SPORTS_ROUTINE,
+    GENRE_GOSSIP: REJECT_GOSSIP,
+    GENRE_OPINION: REJECT_OPINION,
+}
+
+# Genres hard-dropped before the selector prompt when the naming model is
+# confident (>= DEFAULT_GENRE_DROP_MIN_CONFIDENCE). `sports` still passes the
+# exceptional-events allow-list; `press_release` still passes with >= 2
+# outlets. `opinion` is deliberately absent (annotation only).
+DEFAULT_GENRE_HARD_DROP: Tuple[str, ...] = (
+    GENRE_DEAL,
+    GENRE_REVIEW,
+    GENRE_HOWTO,
+    GENRE_SPONSORED,
+    GENRE_GOSSIP,
+    GENRE_SPORTS,
+    GENRE_PRESS_RELEASE,
+)
+DEFAULT_GENRE_DROP_MIN_CONFIDENCE = 0.8
+
+# Tolerant spellings small models emit for the enum above.
+_GENRE_ALIASES: Dict[str, str] = {
+    "how-to": GENRE_HOWTO,
+    "how_to": GENRE_HOWTO,
+    "how to": GENRE_HOWTO,
+    "tutorial": GENRE_HOWTO,
+    "guide": GENRE_HOWTO,
+    "explainer": GENRE_HOWTO,
+    "service": GENRE_HOWTO,
+    "deals": GENRE_DEAL,
+    "coupon": GENRE_DEAL,
+    "promo": GENRE_DEAL,
+    "promotion": GENRE_DEAL,
+    "discount": GENRE_DEAL,
+    "reviews": GENRE_REVIEW,
+    "buying_guide": GENRE_REVIEW,
+    "buying-guide": GENRE_REVIEW,
+    "affiliate": GENRE_REVIEW,
+    "affiliate_review": GENRE_REVIEW,
+    "press release": GENRE_PRESS_RELEASE,
+    "press-release": GENRE_PRESS_RELEASE,
+    "pr": GENRE_PRESS_RELEASE,
+    "wire": GENRE_PRESS_RELEASE,
+    "advertorial": GENRE_SPONSORED,
+    "branded": GENRE_SPONSORED,
+    "sponsored_content": GENRE_SPONSORED,
+    "ad": GENRE_SPONSORED,
+    "sport": GENRE_SPORTS,
+    "sports_routine": GENRE_SPORTS,
+    "football": GENRE_SPORTS,
+    "celebrity": GENRE_GOSSIP,
+    "entertainment": GENRE_GOSSIP,
+    "op-ed": GENRE_OPINION,
+    "oped": GENRE_OPINION,
+    "editorial": GENRE_OPINION,
+    "column": GENRE_OPINION,
+    "commentary": GENRE_OPINION,
+    "research": GENRE_PAPER,
+    "study": GENRE_PAPER,
+    "preprint": GENRE_PAPER,
+    "alert": GENRE_ADVISORY,
+    "security_advisory": GENRE_ADVISORY,
+    "investigative": GENRE_INVESTIGATION,
+    "events": GENRE_EVENT,
+    "listing": GENRE_EVENT,
+    "unknown": GENRE_OTHER,
+    "": GENRE_OTHER,
+}
+
+_CONFIDENCE_WORDS: Dict[str, float] = {
+    "high": 0.9,
+    "very high": 0.95,
+    "certain": 1.0,
+    "medium": 0.6,
+    "moderate": 0.6,
+    "low": 0.3,
+    "very low": 0.1,
+    "unsure": 0.3,
+}
+
+
+def normalize_genre(value: Any) -> str:
+    """Map an LLM-emitted genre onto ``GENRES`` (unknown → ``other``)."""
+    if value is None:
+        return GENRE_OTHER
+    text = str(value).strip().lower()
+    if text in GENRES:
+        return text
+    text = text.strip("`'\" .")
+    if text in GENRES:
+        return text
+    if text in _GENRE_ALIASES:
+        return _GENRE_ALIASES[text]
+    text = text.replace("-", "_").replace(" ", "_")
+    if text in GENRES:
+        return text
+    return _GENRE_ALIASES.get(text, GENRE_OTHER)
+
+
+def normalize_confidence(value: Any) -> float:
+    """Coerce an LLM-emitted confidence to a float in [0, 1] (invalid → 0.0).
+
+    Accepts numbers, numeric strings, percentages ("85%") and the words
+    high / medium / low. A missing or unparsable confidence is 0.0 so it can
+    never trigger a hard drop on its own.
+    """
+    if value is None or isinstance(value, bool):
+        return 0.0
+    if isinstance(value, (int, float)):
+        num = float(value)
+    else:
+        text = str(value).strip().lower()
+        if text in _CONFIDENCE_WORDS:
+            return _CONFIDENCE_WORDS[text]
+        pct = text.endswith("%")
+        try:
+            num = float(text.rstrip("%").strip())
+        except ValueError:
+            return 0.0
+        if pct:
+            num /= 100.0
+    if num != num:  # NaN
+        return 0.0
+    if num > 1.0 and num <= 100.0:
+        num /= 100.0
+    return max(0.0, min(1.0, num))
+
 
 # High-precision URL path sections that indicate advertorial / branded /
 # product-catalog / soft-commercial content. Matched against every meaningful
@@ -760,11 +956,22 @@ def format_selection_flags(sig: Dict[str, Any]) -> str:
     if sig.get("any_advertorial") and not sig.get("advertorial"):
         label = sig.get("any_advertorial_class") or REJECT_DEAL
         flags.append(str(label) + _partial(sig.get("advertorial_count")))
+    if sig.get("genre_reject_class") and not sig.get("genre_hard_drop"):
+        conf = normalize_confidence(sig.get("genre_confidence"))
+        flags.append(f"genre={sig.get('genre') or GENRE_OTHER} ({conf:.2f})")
     if sig.get("sports_whitelisted"):
         flags.append("sports_whitelisted (exceptional-event keywords)")
     if not flags:
         return ""
     return " | Flags: " + "; ".join(flags)
+
+
+def format_selection_genre(sig: Dict[str, Any]) -> str:
+    """Render the optional `` | Genre: …`` segment (positive genres only)."""
+    genre = normalize_genre(sig.get("genre"))
+    if genre in SELECTION_LINE_GENRES:
+        return f" | Genre: {genre}"
+    return ""
 
 
 def url_section(url: Optional[str]) -> Optional[str]:
@@ -948,6 +1155,17 @@ class SignalConfig:
             self._resolve_list(cfg, "affiliate_title_patterns", DEFAULT_AFFILIATE_TITLE_PATTERNS)
         )
 
+        # S4 — genre from the naming call: which genres hard-drop, and the
+        # confidence the model must report for a drop (below it: flag only).
+        self.genre_hard_drop: Set[str] = {
+            normalize_genre(g) for g in self._resolve_list(cfg, "genre_hard_drop", DEFAULT_GENRE_HARD_DROP)
+        }
+        try:
+            threshold = float(cfg.get("genre_drop_min_confidence", DEFAULT_GENRE_DROP_MIN_CONFIDENCE))
+        except (TypeError, ValueError):
+            threshold = DEFAULT_GENRE_DROP_MIN_CONFIDENCE
+        self.genre_drop_min_confidence: float = max(0.0, min(1.0, threshold))
+
     @staticmethod
     def _resolve_list(cfg: Dict[str, Any], key: str, default: Sequence[str]) -> List[str]:
         base = cfg.get(key)
@@ -1005,6 +1223,67 @@ class ArticleVerdict:
         if self.press_wire:
             return self.press_reason
         return ""
+
+
+@dataclass
+class GenreVerdict:
+    """What the naming model's genre means for one cluster.
+
+    ``reject_class`` is set for any negative genre that is not exempt for
+    the cluster's category (it fails the strict min-fill bar and is shown as
+    ``Flags: genre=…``). ``hard_drop`` additionally requires the genre to be
+    in ``SignalConfig.genre_hard_drop`` and the confidence to reach
+    ``genre_drop_min_confidence``, and is lifted for exceptional sports and
+    for press releases carried by two or more outlets.
+    """
+
+    genre: str = GENRE_OTHER
+    confidence: float = 0.0
+    reject_class: Optional[str] = None
+    hard_drop: bool = False
+    reason: str = ""
+    primary: bool = False
+    sports_whitelisted: bool = False
+
+
+def genre_verdict(
+    genre: Any,
+    confidence: Any,
+    cfg: Optional[SignalConfig] = None,
+    *,
+    category: Optional[str] = None,
+    source_count: int = 0,
+    exceptional_sport: bool = False,
+) -> GenreVerdict:
+    """Translate a (genre, confidence) pair from the naming call into a verdict."""
+    cfg = cfg or default_signal_config()
+    g = normalize_genre(genre)
+    conf = normalize_confidence(confidence)
+    v = GenreVerdict(genre=g, confidence=conf, primary=g in PRIMARY_GENRES)
+    cls = GENRE_REJECT_CLASS.get(g)
+    if cls is None:
+        return v
+    if cfg.is_exempt(cls, category):
+        v.reason = f"genre={g} exempt in {category}"
+        return v
+    if g == GENRE_DEAL and category and category in cfg.deal_price_exempt_categories:
+        v.reason = f"genre={g} exempt in {category}"
+        return v
+    if g == GENRE_SPORTS and exceptional_sport:
+        v.sports_whitelisted = True
+        v.reason = "genre=sports, exceptional-event keywords"
+        return v
+
+    v.reject_class = cls
+    v.reason = f"genre={g} ({conf:.2f})"
+    confident = conf >= cfg.genre_drop_min_confidence
+    v.hard_drop = g in cfg.genre_hard_drop and confident
+    if g == GENRE_PRESS_RELEASE and source_count >= 2:
+        v.hard_drop = False
+        v.reason += f", {source_count} outlets"
+    elif not confident and g in cfg.genre_hard_drop:
+        v.reason += f", below {cfg.genre_drop_min_confidence:.2f}"
+    return v
 
 
 def _content_windows(article: Dict[str, Any]) -> str:
@@ -1250,6 +1529,8 @@ def cluster_signals(
     by_id: Dict[int, Dict[str, Any]],
     config: SignalConfig,
     topic_summary: str = "",
+    genre: Any = None,
+    genre_confidence: Any = None,
 ) -> Dict[str, Any]:
     """Compute provenance + reject + consequence signals for one cluster.
 
@@ -1257,13 +1538,15 @@ def cluster_signals(
     cluster is rejected by a deterministic rule (commercial, noise section
     or press wire) — so a genuine story that merely got grouped with a stray
     promo item is not dropped from the LLM prompt — or when every article is
-    a service title and the cluster has a single outlet. ``advertorial`` keeps
-    the legacy meaning (every article commercial).
+    a service title and the cluster has a single outlet, or when the naming
+    model's ``genre`` is a confident hard-drop genre (see ``genre_verdict``).
+    ``advertorial`` keeps the legacy meaning (every article commercial).
 
-    ``fill_reject`` is the strict min-fill bar: true if *any* article or the
-    topic summary trips *any* signal (including annotation-only ones such as
-    ``affiliate_disclosure``, ``service`` and ``low_consequence``). Category
-    floors are never padded with a cluster that has a red flag.
+    ``fill_reject`` is the strict min-fill bar: true if *any* article, the
+    topic summary or the genre trips *any* signal (including annotation-only
+    ones such as ``affiliate_disclosure``, ``service``, ``low_consequence``
+    and a low-confidence negative genre). Category floors are never padded
+    with a cluster that has a red flag.
 
     `low_consequence` is an annotation, not a hard drop: the selector prompt
     treats it as a red flag for foreign domestic trivia.
@@ -1276,6 +1559,23 @@ def cluster_signals(
     category = _majority_category(arts)
 
     verdicts = [classify_article(a, config, topic_summary) for a in arts]
+
+    genre_norm = normalize_genre(genre)
+    exceptional = False
+    if genre_norm == GENRE_SPORTS:
+        sport_texts = [topic_summary]
+        for a in arts:
+            sport_texts.append(a.get("title") or "")
+            sport_texts.append((a.get("summary") or "")[:240])
+        exceptional = is_exceptional_sport(*sport_texts, cfg=config)
+    gv = genre_verdict(
+        genre_norm,
+        genre_confidence,
+        config,
+        category=category,
+        source_count=source_count,
+        exceptional_sport=exceptional,
+    )
 
     adv_flags = [(v.commercial_class is not None, v.commercial_reason) for v in verdicts]
     all_adv = bool(arts) and all(ok for ok, _ in adv_flags)
@@ -1294,7 +1594,9 @@ def cluster_signals(
     any_noise = bool(noise_hits)
     noise_class = noise_hits[0].noise_class if noise_hits else None
     noise_reason = noise_hits[0].noise_reason if noise_hits else ""
-    sports_whitelisted = any(v.sports_whitelisted for v in verdicts) and not any_noise
+    sports_whitelisted = (
+        any(v.sports_whitelisted for v in verdicts) or gv.sports_whitelisted
+    ) and not any_noise
 
     wire_hits = [v for v in verdicts if v.press_wire]
     all_wire = bool(arts) and len(wire_hits) == len(verdicts)
@@ -1321,7 +1623,7 @@ def cluster_signals(
 
     hard_all = bool(arts) and all(v.hard_reject_class for v in verdicts)
     service_drop = all_service and source_count <= 1
-    hard_drop = hard_all or service_drop
+    hard_drop = hard_all or service_drop or gv.hard_drop
     if hard_all:
         first = next(v for v in verdicts if v.hard_reject_class)
         reject_class: Optional[str] = first.hard_reject_class
@@ -1329,6 +1631,9 @@ def cluster_signals(
     elif service_drop:
         reject_class = REJECT_SERVICE
         hard_drop_reason = f"{service_reason}; single outlet"
+    elif gv.hard_drop:
+        reject_class = gv.reject_class
+        hard_drop_reason = gv.reason
     else:
         reject_class = None
         hard_drop_reason = ""
@@ -1340,6 +1645,7 @@ def cluster_signals(
         (any_wire, REJECT_PRESS_RELEASE, wire_reason),
         (any_service, REJECT_SERVICE, service_reason),
         (affiliate_any, REJECT_AFFILIATE_REVIEW, "affiliate disclosure in body"),
+        (gv.reject_class is not None, gv.reject_class, gv.reason),
         (low, REJECT_FOREIGN_TRIVIA, low_reason),
     ]
     fill_reject = any(ok for ok, _, _ in fill_checks)
@@ -1379,6 +1685,13 @@ def cluster_signals(
         "service_reason": service_reason,
         "service_count": len(service_hits),
         "affiliate_disclosure": affiliate_any,
+        # S4 — genre from the naming call.
+        "genre": gv.genre,
+        "genre_confidence": gv.confidence,
+        "genre_reject_class": gv.reject_class,
+        "genre_hard_drop": gv.hard_drop,
+        "genre_reason": gv.reason,
+        "genre_primary": gv.primary,
         # Aggregates consumed by the prompt builder and the min-fill bar.
         "hard_drop": hard_drop,
         "hard_drop_reason": hard_drop_reason,

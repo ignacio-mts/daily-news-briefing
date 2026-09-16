@@ -97,6 +97,16 @@ selection:
   # Divulgación de afiliados en el cuerpo ("we may earn a commission"): sólo
   # bandera, salvo que el título tenga precio / review / "best X" → descarte.
   affiliate_disclosure_patterns_extra: []
+  # S4 · Género devuelto por el LLM de naming en la MISMA llamada que resume
+  # el cluster (lee los títulos crudos antes de "lavar" el clickbait). Se
+  # persiste en clusters.json (`genre`, `genre_confidence`). Un género de esta
+  # lista con confianza >= genre_drop_min_confidence se descarta ANTES del
+  # prompt; con menos confianza sólo marca `Flags: genre=…` y bloquea el
+  # relleno de mínimos. `sports` pasa si el texto nombra un evento excepcional;
+  # `press_release` pasa con >= 2 medios. `opinion` nunca descarta (sólo marca).
+  # `paper` / `advisory` / `investigation` son fuente primaria: nunca rechazan.
+  genre_hard_drop: [deal, review, howto, sponsored, gossip, sports, press_release]
+  genre_drop_min_confidence: 0.8
 
 categories:
   argentina:

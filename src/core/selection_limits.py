@@ -18,7 +18,9 @@ of truth:
      deal / affiliate / sponsored, a noise URL section (league football,
      farándula, horoscope, opinion, affiliate vertical), a wire press
      release, a service-journalism title, an affiliate disclosure in the
-     body, or foreign-trivia ``low_consequence`` (harvest 20260916-063006
+     body, a negative naming ``genre`` (S4: deal / review / howto /
+     press_release / sponsored / sports / gossip / opinion, any confidence),
+     or foreign-trivia ``low_consequence`` (harvest 20260916-063006
      cluster 0049 — a Wired Rover promo clustered with a weaker sibling —
      was min-filled into technology; PR #18 closed the deal path, this
      closes the rest). Never invent stories. If fewer worthy leftovers exist
@@ -129,46 +131,56 @@ def infer_cluster_category(
     return counts.most_common(1)[0][0]
 
 
+FillScore = Tuple[int, int, int]
+
+
 def fill_verdict(
     cluster: NewsCluster,
     articles_by_id: Optional[Dict[int, Dict[str, Any]]],
     signal_config: Optional[SignalConfig] = None,
-) -> Tuple[bool, Tuple[int, int], str]:
+) -> Tuple[bool, FillScore, str]:
     """Return (ok, score, reject_reason) for a leftover fill candidate.
 
-    Score is ``(distinct_outlets, article_count)`` so better-sourced clusters
-    are preferred. The bar is the strict ``fill_reject`` aggregate from
-    ``cluster_signals``: any commercial article, any noise-section article
-    (sports / gossip / service / opinion / affiliate vertical), any wire
-    press release, any service-journalism title, an affiliate disclosure in
-    the body, a deal-framed topic summary, or a ``low_consequence`` hit all
-    disqualify the cluster. Annotation-only flags that the LLM is trusted to
-    weigh are *not* good enough for a leftover the LLM never ranked.
+    Score is ``(distinct_outlets, primary_genre, article_count)`` so
+    better-sourced clusters are preferred and, among equals, a ``paper`` /
+    ``advisory`` / ``investigation`` (S4 genre) beats plain news — the
+    single-source categories (science, ciber, investigación) otherwise
+    degenerate into "first in the list". The bar is the strict
+    ``fill_reject`` aggregate from ``cluster_signals``: any commercial
+    article, any noise-section article (sports / gossip / service / opinion /
+    affiliate vertical), any wire press release, any service-journalism
+    title, an affiliate disclosure in the body, a deal-framed topic summary,
+    a negative naming genre (any confidence), or a ``low_consequence`` hit
+    all disqualify the cluster. Annotation-only flags that the LLM is trusted
+    to weigh are *not* good enough for a leftover the LLM never ranked.
     """
     article_count = len(cluster.article_ids)
     if not articles_by_id:
-        return True, (0, article_count), ""
+        return True, (0, 0, article_count), ""
     cfg = signal_config or SignalConfig()
     sig = cluster_signals(
         cluster.article_ids,
         articles_by_id,
         cfg,
         topic_summary=cluster.topic_summary,
+        genre=cluster.genre,
+        genre_confidence=cluster.genre_confidence,
     )
     if sig.get("fill_reject"):
         reason = sig.get("fill_reject_reason") or sig.get("hard_drop_reason") or "red flag"
         cls = sig.get("fill_reject_class") or sig.get("reject_class")
         if cls:
             reason = f"{cls}: {reason}"
-        return False, (0, article_count), reason
-    return True, (int(sig["source_count"]), article_count), ""
+        return False, (0, 0, article_count), reason
+    primary = 1 if sig.get("genre_primary") else 0
+    return True, (int(sig["source_count"]), primary, article_count), ""
 
 
 def cluster_is_worthy_fill(
     cluster: NewsCluster,
     articles_by_id: Optional[Dict[int, Dict[str, Any]]],
     signal_config: Optional[SignalConfig] = None,
-) -> Tuple[bool, Tuple[int, int]]:
+) -> Tuple[bool, FillScore]:
     """Return (ok, score) for a leftover fill candidate (see ``fill_verdict``)."""
     ok, score, _reason = fill_verdict(cluster, articles_by_id, signal_config)
     return ok, score
@@ -265,7 +277,7 @@ def _fill_category_mins(
     selected_ids = {s.cluster_id for s in result}
     counts: Counter[str] = Counter(s.category for s in result)
 
-    candidates_by_cat: Dict[str, List[Tuple[Tuple[int, int], NewsCluster]]] = defaultdict(list)
+    candidates_by_cat: Dict[str, List[Tuple[FillScore, NewsCluster]]] = defaultdict(list)
     rejected_by_cat: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
     for cluster in clusters:
         if cluster.id in selected_ids:
