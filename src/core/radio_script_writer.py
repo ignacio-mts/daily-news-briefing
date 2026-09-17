@@ -36,7 +36,7 @@ _STORY_DENSITY_RULES = """\
 _SYSTEM_PROMPT = """Sos el conductor del resumen diario de noticias. El estilo es el del Financial Times Daily Briefing: directo, denso en información, sin relleno.
 
 Reglas estrictas:
-- El saludo, la fecha, la hora, el clima, los encabezados de categoría y el cierre se agregan en código. NO escribas ningún saludo ("buenos días", "buenas tardes", "buenas noches"), ni la fecha ni la hora, ni un bloque de clima, ni el nombre de la categoría, ni la oración de cierre.
+- El saludo, la fecha, la hora, el clima, los encabezados de categoría y el cierre se agregan en código. NO escribas ningún saludo ("buenos días", "buen día", "buenas tardes", "buenas noches", "hola"), ni la fecha ("Hoy es lunes/martes/..."), ni la hora, ni un bloque de clima, ni el nombre de la categoría, ni la oración de cierre. Empezá directo por las noticias.
 - NO inventes encabezados de sección ("Argentina.", "Mundo.", "Tecnología.", etc.): el código los inserta. Escribí SOLO los bloques de noticias de esta categoría.
 """ + _STORY_DENSITY_RULES
 
@@ -49,7 +49,7 @@ HARD LIMIT: cada noticia = 2 párrafos cortos como mucho (titular oral + un pár
 Guión listo para locutar, sin anotaciones."""
 
 _WEATHER_SYSTEM = """Sos el conductor del resumen diario de noticias. Escribí SOLO el bloque corto del clima, en dos o tres oraciones máximo, sonando natural (por ejemplo: 'En Buenos Aires, la jornada arranca con X grados y se espera una máxima de Y, con cielo Z. Para los próximos días...'). Mencioná la máxima, la mínima y la condición de hoy, y resumí brevemente qué se espera mañana y los días siguientes. Usá grados Celsius (no Fahrenheit).
-No escribas saludo, fecha, hora, noticias ni cierre. Voseo natural pero sobrio."""
+No escribas saludo, fecha ("Hoy es..."), hora, noticias ni cierre. Voseo natural pero sobrio."""
 
 _WEATHER_USER = """Datos del clima:
 
@@ -137,29 +137,136 @@ def _build_intro_line(folder_name: str) -> str:
     )
 
 
-# Saludos posibles al inicio de una línea; se usan para detectar (y quitar) un
-# saludo que el LLM haya escrito por su cuenta, evitando que se duplique con la
-# intro canónica que se antepone en código.
-_GREETING_STARTS = ("buenos días", "buenos dias", "buenas tardes", "buenas noches")
+# Spoken show-open the LLM still invents even when the prompt forbids it.
+# Keep this broader than the canonical "Buenos días" — production scripts have
+# opened with "Buen día" / "Hoy es..." after the deterministic intro.
+_WEEKDAY_GREETING = r"lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo"
+_SALUDO = (
+    r"(?:buen(?:os)?\s+d[ií]as?|buenas\s+(?:tardes|noches)|hola|bienvenid[oa]s?)"
+    r"(?:\s+(?:a\s+tod[oa]s(?:\s+y\s+tod[oa]s)?|nacho))?"
+    r"(?:\s*,\s*nacho)?"
+)
+_LEADING_PUNCT = r"[\s¡¿\"'«#*_]*"
+
+# Full clone of the code-owned intro, cut only in the first paragraph so a
+# later "últimas noticias" in a story cannot swallow the whole script.
+_FULL_INTRO_CLONE_RE = re.compile(
+    rf"^{_LEADING_PUNCT}{_SALUDO}[.!]?\s+Hoy\s+es\b[^\n]*?[uú]ltimas\s+noticias[.!]?\s*",
+    re.IGNORECASE,
+)
+
+# One leading greeting / date / clock / show-open sentence (or prefix).
+_LEADING_GREETING_RE = re.compile(
+    rf"""
+    ^{_LEADING_PUNCT}
+    (?:
+        {_SALUDO}
+        |
+        hoy\s+es\s+(?:{_WEEKDAY_GREETING}|\d+)\b[^\n.]*
+        |
+        son\s+las?\s+\w+[^\n.]*
+        |
+        (?:y\s+)?estas\s+son\s+las\s+[uú]ltimas\s+noticias
+        |
+        este\s+es\s+el\s+estado\s+de\s+las\s+cosas[^\n.]*
+    )
+    [!,.…]*
+    \s*
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def starts_with_greeting(text: str) -> bool:
+    """True if `text` opens with a saludo / spoken date / show-open."""
+    s = (text or "").lstrip()
+    if not s:
+        return False
+    return bool(_FULL_INTRO_CLONE_RE.match(s) or _LEADING_GREETING_RE.match(s))
 
 
 def _strip_leading_greeting(script: str) -> str:
-    """Elimina cualquier saludo/fecha inicial que el LLM haya emitido.
+    """Drop every leading saludo/fecha/hora the LLM emitted.
 
-    La intro (saludo + fecha + hora) es propiedad del código y se antepone
-    aparte. Si el modelo igual escribe un saludo, lo sacamos acá para que no
-    se escuche dos veces en el audio. Sólo removemos la primera oración cuando
-    arranca con un saludo, para no tragarnos texto real (p. ej. el clima).
+    The intro (saludo + fecha + hora) is owned by code and prepended later.
+    Strip consecutive greeting sentences — not just the first — so
+    "Buen día. Hoy es viernes. En Buenos Aires..." loses both openers and
+    keeps the weather. Stop at the first non-greeting sentence so real copy
+    (clima, titular) is preserved.
     """
-    s = script.lstrip()
-    if not s.lower().startswith(_GREETING_STARTS):
-        return s
-    # Preferí cortar en el cierre canónico de la intro ("...últimas noticias.").
-    m = re.match(r".*?últimas noticias\.\s*", s, re.IGNORECASE | re.DOTALL)
-    if not m:
-        # Fallback: cortá sólo la primera oración del saludo.
-        m = re.match(r".*?[.!?]\s+", s, re.DOTALL)
-    return s[m.end():].lstrip() if m else s
+    s = (script or "").lstrip()
+    if not s:
+        return ""
+
+    first_para, sep, rest = s.partition("\n\n")
+    m = _FULL_INTRO_CLONE_RE.match(first_para)
+    if m:
+        leftover = first_para[m.end():].lstrip()
+        s = leftover + ((sep + rest) if leftover else ("\n\n" + rest if rest else ""))
+        s = s.lstrip()
+
+    # Keep cutting greeting prefixes until the remainder is real content.
+    guard = 0
+    while s and guard < 8:
+        m = _LEADING_GREETING_RE.match(s)
+        if not m or m.end() == 0:
+            break
+        s = s[m.end():].lstrip(" \t")
+        s = s.lstrip("\n")
+        guard += 1
+    return s
+
+
+def _looks_like_section_header(para: str) -> bool:
+    """Standalone category announcement, not a greeting or oral headline story."""
+    s = (para or "").strip()
+    if not s or "\n" in s or len(s) > 40:
+        return False
+    if starts_with_greeting(s):
+        return False
+    return bool(re.fullmatch(r"[\wÁÉÍÓÚÑáéíóúñ ]+\.", s))
+
+
+def _drop_duplicate_show_open(script: str, intro_line: str) -> str:
+    """Keep the deterministic intro; strip any extra greeting after it.
+
+    Walks paragraphs after the code-owned show-open. Category headers are
+    left in place. Pure greeting paragraphs are dropped; mixed paragraphs
+    lose only the leading saludo/fecha.
+    """
+    intro = (intro_line or "").strip()
+    if not intro:
+        return script
+    paras = split_paragraphs(script)
+    if not paras:
+        return script
+
+    if paras[0] == intro:
+        out = [intro]
+        start = 1
+    else:
+        out = []
+        start = 0
+
+    stripping = True
+    for para in paras[start:]:
+        if not stripping:
+            out.append(para)
+            continue
+        if para == _OUTRO:
+            out.append(para)
+            stripping = False
+            continue
+        if _looks_like_section_header(para):
+            out.append(para)
+            continue
+        cleaned = _strip_leading_greeting(para)
+        if cleaned:
+            out.append(cleaned)
+            stripping = False
+    if not out:
+        return intro
+    return "\n\n".join(out)
 
 
 def _spoken_category_header(display_name: str) -> str:
@@ -351,11 +458,22 @@ def assemble_radio_script(
     (`Argentina.`) followed by that category's story copy. Intro, weather
     and outro are owned by code.
     """
+    intro = (intro_line or "").strip()
+    weather = (weather_copy or "").strip()
+    # The show-open is owned by code. If it exists, strip any saludo/fecha the
+    # LLM still put at the start of weather or the first story block.
+    if intro:
+        weather = _strip_leading_greeting(weather)
+        category_blocks = [
+            (name, _strip_leading_greeting(body or ""))
+            for name, body in category_blocks
+        ]
+
     parts: List[str] = []
-    if intro_line and intro_line.strip():
-        parts.append(intro_line.strip())
-    if weather_copy and weather_copy.strip():
-        parts.append(weather_copy.strip())
+    if intro:
+        parts.append(intro)
+    if weather:
+        parts.append(weather)
     for display_name, body in category_blocks:
         body = (body or "").strip()
         if not body:
@@ -365,7 +483,10 @@ def assemble_radio_script(
             parts.append(header)
         parts.append(body)
     parts.append(outro)
-    return "\n\n".join(parts)
+    script = "\n\n".join(parts)
+    if intro:
+        script = _drop_duplicate_show_open(script, intro)
+    return script
 
 
 def _clean_llm_copy(text: str, display_names: Iterable[str]) -> str:

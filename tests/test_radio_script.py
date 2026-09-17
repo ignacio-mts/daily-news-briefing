@@ -13,14 +13,19 @@ from src.core.radio_script_writer import (
     _SYSTEM_PROMPT,
     _USER_TEMPLATE,
     RadioScriptWriter,
+    _build_intro_line,
+    _drop_duplicate_show_open,
     _ordered_category_keys,
     _spoken_category_header,
     _strip_category_headers,
+    _strip_leading_greeting,
     assemble_radio_script,
     cap_category_story_paragraphs,
     cap_story_paragraphs,
     count_paragraphs,
+    starts_with_greeting,
 )
+from src.core.weather import DayForecast, WeatherForecast
 
 
 DISPLAY = {
@@ -186,6 +191,9 @@ def test_density_rules_unchanged():
     assert MAX_PARAGRAPHS_PER_STORY == 2
     # Model is told not to invent section headers — code injects them.
     assert "NO inventes encabezados de sección" in _SYSTEM_PROMPT
+    # Prompt must forbid the variants that still leaked into the spoken open.
+    assert "buen día" in _SYSTEM_PROMPT
+    assert "Hoy es" in _SYSTEM_PROMPT
 
 
 def test_count_paragraphs_and_cap_story_helper():
@@ -373,3 +381,162 @@ def test_split_into_chunks_keeps_category_headers_separate():
     assert chunks[mu_idx] == "Mundo."
     assert "Inflación" not in chunks[ar_idx]
     assert "Tregua" not in chunks[mu_idx]
+
+
+def _assert_single_show_open(script: str, intro: str) -> None:
+    """Spoken script has exactly the deterministic intro as its only greeting."""
+    paras = [p.strip() for p in script.split("\n\n") if p.strip()]
+    assert paras[0] == intro, paras[0]
+    assert script.count(intro) == 1
+    for para in paras[1:]:
+        assert not starts_with_greeting(para), para
+
+
+def test_strip_leading_greeting_variants():
+    weather = "En Buenos Aires, la jornada arranca con doce grados."
+    story = "Inflación de febrero.\n\nSegún Infobae, el índice trepó."
+
+    assert _strip_leading_greeting(weather) == weather
+    assert _strip_leading_greeting(story) == story
+    assert _strip_leading_greeting("") == ""
+
+    # Singular "Buen día" — the variant that still leaked after PR #7.
+    assert _strip_leading_greeting(f"Buen día. {weather}") == weather
+    assert _strip_leading_greeting(f"Buen día. Hoy es viernes. {weather}") == weather
+    assert _strip_leading_greeting(
+        "Buen día. Hoy es viernes trece de marzo.\n\n" + weather
+    ) == weather
+
+    # Date-only opener without a saludo.
+    assert _strip_leading_greeting(f"Hoy es jueves diecisiete de septiembre. {story}") == story
+    assert _strip_leading_greeting("Hoy es viernes.\n\n" + story) == story
+
+    # Canonical clone of the code-owned intro.
+    clone = (
+        "Buenos días. Hoy es viernes trece de marzo de dos mil veintiséis, "
+        "son las diez y treinta y cinco y estas son las últimas noticias."
+    )
+    assert _strip_leading_greeting(f"{clone}\n\n{weather}") == weather
+    assert _strip_leading_greeting(f"{clone} {weather}") == weather
+
+    # Punctuation / vocative / inverted exclamation.
+    assert _strip_leading_greeting(f"¡Buenos días! {weather}") == weather
+    assert _strip_leading_greeting(f"Buenos días, Nacho. {weather}") == weather
+    assert _strip_leading_greeting(f"Hola. {story}") == story
+    assert _strip_leading_greeting(f"Buenas tardes. {weather}") == weather
+
+    # Weather that mentions "hoy" without being a date greeting stays intact.
+    cloudy = "Hoy es un día nublado en Buenos Aires, con máxima de dieciocho."
+    assert _strip_leading_greeting(cloudy) == cloudy
+    assert not starts_with_greeting(cloudy)
+    assert starts_with_greeting("Buen día. Hoy es viernes.")
+    assert starts_with_greeting("Hoy es jueves.")
+    assert not starts_with_greeting(weather)
+
+
+def test_assemble_strips_llm_greeting_when_deterministic_intro_exists():
+    intro = _build_intro_line("20260313-103500")
+    assert intro.startswith("Buenos días")
+    assert "Hoy es viernes" in intro
+
+    script = assemble_radio_script(
+        intro,
+        "Buen día. Hoy es viernes trece de marzo. En Buenos Aires, máxima de dieciocho.",
+        [
+            (
+                "Argentina",
+                "Buenos días.\n\nInflación de febrero.\n\nSegún Infobae, el índice trepó.",
+            ),
+        ],
+    )
+    _assert_single_show_open(script, intro)
+    assert "En Buenos Aires, máxima de dieciocho." in script
+    assert "Inflación de febrero." in script
+    assert script.count("Buenos días") == 1
+    assert "Buen día" not in script
+    # Date greeting appears only inside the deterministic intro.
+    assert script.lower().count("hoy es") == 1
+
+
+def test_assemble_strips_greeting_after_category_header():
+    intro = _build_intro_line("20260313-103500")
+    script = assemble_radio_script(
+        intro,
+        "",
+        [
+            (
+                "Argentina",
+                "Hoy es viernes. Inflación de febrero.\n\nSegún Infobae, el índice trepó.",
+            ),
+        ],
+    )
+    _assert_single_show_open(script, intro)
+    paras = [p.strip() for p in script.split("\n\n") if p.strip()]
+    assert paras[1] == "Argentina."
+    assert paras[2].startswith("Inflación de febrero.")
+
+
+def test_drop_duplicate_show_open_keeps_weather_and_headers():
+    intro = _build_intro_line("20260313-103500")
+    raw = "\n\n".join(
+        [
+            intro,
+            "Buen día. Hoy es viernes.",
+            "En Buenos Aires, máxima de dieciocho.",
+            "Argentina.",
+            "Inflación de febrero.",
+            "Según Infobae, el índice trepó.",
+            _OUTRO,
+        ]
+    )
+    cleaned = _drop_duplicate_show_open(raw, intro)
+    _assert_single_show_open(cleaned, intro)
+    assert "En Buenos Aires, máxima de dieciocho." in cleaned
+    assert "Argentina." in cleaned
+
+
+def test_write_script_keeps_one_greeting_when_llm_reopens(monkeypatch):
+    monkeypatch.setattr(
+        "src.core.radio_script_writer.recommended_max_workers",
+        lambda default=4, cap=8: 1,
+    )
+
+    class _DoubleOpenPool:
+        def invoke(self, fn, error_prefix=""):
+            if "weather" in error_prefix.lower():
+                return (
+                    "Buen día. Hoy es viernes trece de marzo de dos mil veintiséis. "
+                    "En Buenos Aires, la jornada arranca con doce grados y se espera "
+                    "una máxima de dieciocho."
+                )
+            return (
+                "Buenos días. Hoy es viernes.\n\n"
+                "Inflación de febrero.\n\n"
+                "Según Infobae, el índice trepó al tres coma nueve por ciento."
+            )
+
+    weather = WeatherForecast(
+        location_name="Buenos Aires",
+        today=DayForecast(
+            date="2026-03-13",
+            temp_max=18.0,
+            temp_min=12.0,
+            precip_prob=10,
+            condition="nublado",
+        ),
+        upcoming=[],
+    )
+    writer = RadioScriptWriter(pool=_DoubleOpenPool())
+    script = writer.write_script(
+        {"argentina": [_item("Inflación de febrero", "El índice trepó.")]},
+        category_display_names=DISPLAY,
+        folder_name="20260313-103500",
+        weather=weather,
+        category_order=CATEGORY_ORDER,
+    )
+    intro = _build_intro_line("20260313-103500")
+    _assert_single_show_open(script, intro)
+    assert "En Buenos Aires, la jornada arranca" in script
+    assert "Inflación de febrero." in script
+    assert script.count("Buenos días") == 1
+    assert "Buen día" not in script
