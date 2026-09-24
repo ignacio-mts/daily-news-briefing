@@ -19,6 +19,10 @@ logger = logging.getLogger("news_briefing")
 HISTORY_PATH = "workspace/briefing_history.jsonl"
 DEFAULT_SIMILARITY_THRESHOLD = 0.75
 DEFAULT_HISTORY_DAYS = 14
+# Same model clustering and cross-day dedup already use. Within-briefing
+# cross-section dedupe reuses it so "same event, different headline" matches
+# the history stage instead of growing a second similarity stack.
+EMBEDDING_MODEL_NAME = "paraphrase-multilingual-MiniLM-L12-v2"
 
 
 # ---------- Data helpers ----------
@@ -68,6 +72,68 @@ def append_history(new_entries: List[dict], path: str = HISTORY_PATH, max_age_da
 
 # ---------- Embedding comparison ----------
 
+def _as_2d(embeddings: np.ndarray) -> np.ndarray:
+    mat = np.asarray(embeddings, dtype=np.float32)
+    if mat.ndim == 1:
+        mat = mat.reshape(1, -1)
+    return mat
+
+
+def cosine_similarity_matrix(queries: np.ndarray, references: np.ndarray) -> np.ndarray:
+    """Cosine similarity with shape ``(n_queries, n_references)``.
+
+    Both sides are L2-normalised. Empty inputs yield an empty 2-d array.
+    Cross-day history dedup and within-briefing cross-section dedupe both
+    use this so the threshold means the same thing in both places.
+    """
+    q = _as_2d(queries)
+    r = _as_2d(references)
+    if q.shape[0] == 0 or r.shape[0] == 0 or q.shape[1] == 0 or r.shape[1] == 0:
+        return np.zeros((q.shape[0], r.shape[0]), dtype=np.float32)
+    qn = q / (np.linalg.norm(q, axis=1, keepdims=True) + 1e-10)
+    rn = r / (np.linalg.norm(r, axis=1, keepdims=True) + 1e-10)
+    return qn @ rn.T
+
+
+def best_cosine_matches(
+    queries: np.ndarray,
+    references: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Return ``(max_cosine, argmax_index)`` for each query row."""
+    sims = cosine_similarity_matrix(queries, references)
+    n = sims.shape[0]
+    if n == 0 or sims.shape[1] == 0:
+        return np.zeros(n, dtype=np.float32), np.zeros(n, dtype=np.int64)
+    return sims.max(axis=1), sims.argmax(axis=1)
+
+
+def embed_texts(
+    texts: List[str],
+    model_name: str = EMBEDDING_MODEL_NAME,
+) -> Optional[np.ndarray]:
+    """Embed *texts* with the shared MiniLM model.
+
+    Returns ``None`` when the model cannot be loaded so callers can skip
+    near-duplicate detection instead of failing the briefing. An empty
+    *texts* list returns an empty array (no model load).
+    """
+    if not texts:
+        return np.zeros((0, 0), dtype=np.float32)
+    try:
+        from sentence_transformers import SentenceTransformer
+    except ImportError:
+        logger.warning(
+            "sentence-transformers is not installed; skipping embedding comparison"
+        )
+        return None
+    try:
+        model = SentenceTransformer(model_name, device="cpu")
+        return np.asarray(model.encode(list(texts)), dtype=np.float32)
+    except Exception as exc:
+        logger.warning("Embedding failed (%s); skipping near-duplicate comparison", exc)
+        return None
+
+
 def find_duplicates(
     cluster_summaries: List[str],
     cluster_embeddings: np.ndarray,
@@ -85,20 +151,13 @@ def find_duplicates(
         return [False] * n
 
     history_embeddings = np.array([h["embedding"] for h in history], dtype=np.float32)
-
-    # Normalise for cosine similarity via dot product
-    cluster_norms = cluster_embeddings / (np.linalg.norm(cluster_embeddings, axis=1, keepdims=True) + 1e-10)
-    history_norms = history_embeddings / (np.linalg.norm(history_embeddings, axis=1, keepdims=True) + 1e-10)
-
-    # similarity matrix: (n_clusters, n_history)
-    sim_matrix = cluster_norms @ history_norms.T
-    max_sims = sim_matrix.max(axis=1)
+    max_sims, best_idxs = best_cosine_matches(cluster_embeddings, history_embeddings)
 
     duplicates: List[bool] = []
     for i in range(n):
         is_dup = float(max_sims[i]) >= threshold
         if is_dup:
-            best_idx = int(sim_matrix[i].argmax())
+            best_idx = int(best_idxs[i])
             logger.info(
                 "Duplicate (%.2f): '%s' ≈ '%s'",
                 max_sims[i],

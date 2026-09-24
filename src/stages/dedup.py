@@ -17,6 +17,7 @@ from rich.console import Console
 from rich.panel import Panel
 
 from src.core.history import (
+    EMBEDDING_MODEL_NAME,
     HISTORY_PATH,
     DEFAULT_SIMILARITY_THRESHOLD,
     append_history,
@@ -34,7 +35,7 @@ def run_dedup(
     target_dir: str,
     history_path: str = HISTORY_PATH,
     threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
-    embedding_model_name: str = "paraphrase-multilingual-MiniLM-L12-v2",
+    embedding_model_name: str = EMBEDDING_MODEL_NAME,
 ) -> str | None:
     """Remove duplicate clusters and return *target_dir* on success, None on failure."""
     from sentence_transformers import SentenceTransformer
@@ -100,7 +101,7 @@ def run_dedup(
 def save_briefing_to_history(
     target_dir: str,
     history_path: str = HISTORY_PATH,
-    embedding_model_name: str = "paraphrase-multilingual-MiniLM-L12-v2",
+    embedding_model_name: str = EMBEDDING_MODEL_NAME,
 ) -> None:
     """After a successful pipeline run, save today's selected clusters to history."""
     from sentence_transformers import SentenceTransformer

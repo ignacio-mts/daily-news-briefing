@@ -293,6 +293,14 @@ El stage `dedup` compara los clusters de hoy contra el historial
 publicado en días recientes. Con Docker, ese archivo persiste en el volumen
 `./workspace`, así que la dedup funciona entre corridas.
 
+Dentro de una misma corrida, el clustering es por categoría, así que el mismo
+hecho puede entrar como dos clusters (por ejemplo Mundo y Ciberseguridad).
+Después de la selección, `enforce_selection` compara los `topic_summary` con
+el mismo coseno y se queda con una sola copia, en la sección más específica
+(`project.cross_section_priority` en `config.yaml`). Si eso deja una sección
+por debajo del mínimo, se rellena con el siguiente cluster que no es el mismo
+hecho; si no hay otro, la sección queda corta.
+
 ## Estructura de archivos generados
 
 Cada corrida crea `workspace/raw_news/{timestamp}/` con:

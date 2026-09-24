@@ -155,7 +155,7 @@ SELECTION_USER_PROMPT = """Here is a list of news clusters (stories). Each line 
             - **Genre: paper / advisory / investigation are primary sources**: a Nature paper, a CISA advisory or an ICIJ investigation is Outlets(1) by nature. Do not apply Outlets(1) skepticism to them — judge them on substance and novelty for this reader. `Genre: analysis` is reported analysis (acceptable if factual); `Genre: event` is a cultural listing (only for `actividades`).
             - **Multi-source consensus is the strongest importance signal**: a real, important event is independently reported by SEVERAL distinct outlets (high Outlets(N)). Treat single-outlet items (Outlets(1)) with strong skepticism — they are far more likely to be advertorials, PR, niche or filler. A single-outlet story must clear a high bar (genuinely major and hard news) to be selected.
             - **REJECT advertorial / branded / PR content**: discard product launches and commercial announcements dressed as news ("empresa X lanzó/presentó el nuevo modelo Y"), car/gadget test-drives and reviews, price guides and "cuánto cuesta/sale" service pieces, branded content, publinotas and sponsored posts. HARD REJECT consumer deals, discounts, coupons, % off, promo codes, affiliate shopping, Wirecutter/Verge-style deal posts, and lifestyle-app promos (pet sitting like Rover, food delivery, Uber Eats/PedidosYa). A consumer brand in a real M&A or funding story is fine — reject the *deal/discount* framing, not every mention of the brand. Section hints like `autos`, `branded-content`, `publinota`, `moda`, `lifestyle`, `promociones`, `deals`, `coupons` are red flags.
-            - **NO duplicate events**: if several clusters clearly cover the SAME underlying event, select only ONE — the best-sourced one (highest Outlets(N)) — and skip the rest. Do not fill the briefing with variations of the same story.
+            - **NO duplicate events (one section only)**: if several clusters cover the SAME underlying event — different headlines, outlets, or feeds still count — select only ONE, in the most specific section. A cyber incident belongs in ciberseguridad, not world_news or technology; a paper belongs in science, not technology; product news belongs in technology, not world_news. Do not return that event under two categories.
             - **Facts, not opinion (applies to ALL categories)**: Select reporting on events and facts. REJECT opinion pieces, editorials, op-eds, columns, analysis whose value is the author's viewpoint, hot-takes and commentary. Report what happened, not what someone thinks about it.
             - **Sports — only exceptional events (ALL categories, HARD REJECT league football)**: Include sports ONLY for truly exceptional events already in interests: World Cups, Copa Libertadores finals, key national-team results, major international club finals, Grand Slam results, Olympics, world championships. Explicit REJECT (sports noise, not a major event): local-league matches (liga local, Liga Profesional, Premier, La Liga, Serie A, Bundesliga), minor leagues, routine fixtures, match chronicles, Champions League routine summaries if not exceptional (not a final or historic milestone), transfer rumors and routine signings, Messi/CR7 filler and star gossip. If it is sports noise rather than a truly exceptional event, REJECT it — even if an Argentine club or star is involved.
             - **Impact & relevance**: Prefer stories with real significance and consequences for the reader. A story's importance is about WHAT happened and WHY it matters, not raw article count.
@@ -515,7 +515,9 @@ class LLMClusterMaker:
         if console:
             console.print(f"[bold cyan]  🧠 Preparing [yellow]{len(articles)}[/yellow] articles for Structural Clustering...[/bold cyan]")
             
-        # Group articles by category first to prevent cross-category merging
+        # Group articles by category first to prevent cross-category merging.
+        # The same event can still be harvested into two categories as two
+        # clusters; selection keeps a single copy in the more specific section.
         articles_by_category = {}
         for a in articles:
             cat = a.get("category", "general")
@@ -723,10 +725,13 @@ class LLMClusterMaker:
         corroborated stories and skip near-duplicate or low-consequence events.
 
         After the LLM returns, ``enforce_selection`` hard-caps per category,
-        fills category mins from leftover harvest-category clusters, then
-        trims to ``global_max`` without dropping below those mins when
-        possible. Prompts alone are not trusted (models have collapsed
-        everything into ``argentina``).
+        collapses near-duplicate events into the most specific section
+        (topic-summary embeddings, same cosine threshold as cross-day dedup),
+        fills category mins from leftover harvest-category clusters that are
+        not the same event, then trims to ``global_max`` without dropping
+        below those mins when possible. Prompts alone are not trusted (models
+        have collapsed everything into ``argentina``, and have narrated one
+        incident under both Mundo and Ciberseguridad).
         """
         if not clusters:
             return []
@@ -759,10 +764,24 @@ class LLMClusterMaker:
             ("user", SELECTION_USER_PROMPT),
         ])
 
-        from src.core.selection_limits import SelectionLimits, enforce_selection, infer_cluster_category
+        from src.core.selection_limits import (
+            SelectionLimits,
+            embeddings_by_cluster_id,
+            enforce_selection,
+            infer_cluster_category,
+        )
 
         effective = limits or SelectionLimits(
             category_order=list(interests_map.keys()),
+        )
+        # Same MiniLM space as cross-day dedup. Empty dict → quota logic only.
+        # Instances built with __new__ (unit-test doubles) have no model name
+        # and must not download MiniLM just to enforce the category cap.
+        model_name = getattr(self, "_embedding_model_name", None)
+        story_embeddings = (
+            embeddings_by_cluster_id(clusters, model_name=model_name)
+            if model_name
+            else {}
         )
         invoke_input = {
             "categories_list": list(interests_map.keys()),
@@ -792,6 +811,7 @@ class LLMClusterMaker:
                 limits=effective,
                 articles_by_id=articles_by_id,
                 signal_config=signal_config,
+                embeddings=story_embeddings,
             )
             hist = {}
             for s in selected:
@@ -815,6 +835,7 @@ class LLMClusterMaker:
                 limits=effective,
                 articles_by_id=articles_by_id,
                 signal_config=signal_config,
+                embeddings=story_embeddings,
             )
 
     def get_articles_for_cluster(self, cluster: NewsCluster, all_articles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

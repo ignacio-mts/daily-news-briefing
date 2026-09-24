@@ -1,7 +1,9 @@
 """Unit tests for selection interests, prompts, and low-consequence signals."""
 
 from collections import Counter
+from unittest.mock import MagicMock
 
+import numpy as np
 import yaml
 
 from src.core.llm_cluster_maker import (
@@ -12,8 +14,10 @@ from src.core.llm_cluster_maker import (
     iter_selection_cluster_lines,
 )
 from src.core.selection_limits import (
+    DEFAULT_CROSS_SECTION_PRIORITY,
     SelectionLimits,
     cluster_is_worthy_fill,
+    embeddings_by_cluster_id,
     enforce_selection,
     infer_cluster_category,
     load_selection_limits,
@@ -550,6 +554,16 @@ def test_config_has_per_category_min_max_overrides_and_global_cap():
     assert limits.floor_for("argentina") == 2
     assert limits.prompt_ceiling() == 24
     assert limits.category_order == CATEGORY_ORDER
+    # Most specific section wins when one event fits several.
+    assert limits.cross_section_priority == DEFAULT_CROSS_SECTION_PRIORITY
+    assert project["cross_section_priority"] == DEFAULT_CROSS_SECTION_PRIORITY
+    assert limits.cross_section_similarity_threshold == 0.75
+    priority = limits.cross_section_priority
+    assert priority.index("ciberseguridad") < priority.index("world_news")
+    assert priority.index("ciberseguridad") < priority.index("technology")
+    assert priority.index("science") < priority.index("technology")
+    assert priority.index("technology") < priority.index("world_news")
+    assert priority.index("argentina") < priority.index("world_news")
 
 
 def test_enforce_never_returns_more_than_category_cap():
@@ -896,3 +910,257 @@ def test_enforce_min_does_not_fill_wired_rover_promo_harvest_0049():
         for s in out
     )
     assert "0049" not in {s.cluster_id for s in out}
+
+
+def _unit(*coords: float) -> np.ndarray:
+    vec = np.asarray(coords, dtype=np.float32)
+    return vec / (np.linalg.norm(vec) + 1e-10)
+
+
+def _article(category: str, source: str, title: str, url: str) -> dict:
+    return {"category": category, "source": source, "title": title, "url": url}
+
+
+def test_embeddings_by_cluster_id_skips_model_when_empty():
+    assert embeddings_by_cluster_id([]) == {}
+
+
+def test_selection_prompt_keeps_one_event_in_the_specific_section():
+    assert "one section only" in SELECTION_USER_PROMPT
+    assert "most specific section" in SELECTION_USER_PROMPT
+    assert "ciberseguridad, not world_news" in SELECTION_USER_PROMPT
+    assert "paper belongs in science" in SELECTION_USER_PROMPT
+
+
+def test_same_event_is_not_narrated_in_world_and_cyber():
+    """Regression: an OpenAI model attacking an Australian site landed in Mundo and Ciberseguridad.
+
+    Clustering is per category, so the two feeds become two cluster ids.
+    Selection must keep the cyber beat and refill Mundo with a different event.
+    """
+    incident = _unit(1, 0, 0)
+    france = _unit(0, 1, 0)
+    nato = _unit(0, 0, 1)
+    selected = [
+        _story("W", "world_news"),
+        _story("C", "ciberseguridad"),
+    ]
+    clusters = [
+        _cluster("W", 1, topic="OpenAI model compromised an Australian website"),
+        _cluster("C", 2, topic="An OpenAI model attacked an Australian organisation"),
+        _cluster("W2", 3, topic="France votes in a snap legislative election"),
+        _cluster("W3", 4, topic="NATO summit sets new spending target"),
+    ]
+    articles = {
+        1: _article("world_news", "BBC", "OpenAI model hit Australian site", "https://www.bbc.com/news/openai-au"),
+        2: _article("ciberseguridad", "Krebs", "OpenAI model breached Australian org", "https://krebsonsecurity.com/openai-au"),
+        3: _article("world_news", "AP", "French election", "https://apnews.com/france-election"),
+        4: _article("world_news", "Reuters", "NATO summit", "https://www.reuters.com/nato-summit"),
+    }
+    embeddings = {"W": incident, "C": incident.copy(), "W2": france, "W3": nato}
+    out = enforce_selection(
+        selected,
+        clusters,
+        limits=DEFAULT_LIMITS,
+        articles_by_id=articles,
+        embeddings=embeddings,
+    )
+    ids = [s.cluster_id for s in out]
+    assert ids.count("C") == 1
+    assert "W" not in ids
+    cyber = next(s for s in out if s.cluster_id == "C")
+    assert cyber.category == "ciberseguridad"
+    world = [s.cluster_id for s in out if s.category == "world_news"]
+    assert world == ["W2", "W3"]
+    # The incident is not told twice under any heading.
+    assert sum(1 for s in out if s.cluster_id in {"W", "C"}) == 1
+
+
+def test_cross_section_leaves_section_short_instead_of_repeating():
+    """No second Mundo story exists — stay short rather than repeat the incident."""
+    incident = _unit(1, 0, 0)
+    selected = [_story("W", "world_news"), _story("C", "ciberseguridad")]
+    clusters = [
+        _cluster("W", 1, topic="OpenAI model compromised an Australian website"),
+        _cluster("C", 2, topic="An OpenAI model attacked an Australian organisation"),
+    ]
+    articles = {
+        1: _article("world_news", "BBC", "OpenAI model hit Australian site", "https://www.bbc.com/news/openai-au"),
+        2: _article("ciberseguridad", "Krebs", "OpenAI model breached Australian org", "https://krebsonsecurity.com/openai-au"),
+    }
+    out = enforce_selection(
+        selected,
+        clusters,
+        limits=DEFAULT_LIMITS,
+        articles_by_id=articles,
+        embeddings={"W": incident, "C": incident.copy()},
+    )
+    assert [s.cluster_id for s in out] == ["C"]
+    assert Counter(s.category for s in out)["world_news"] == 0
+
+
+def test_cross_section_moves_general_pick_into_the_specific_section():
+    """Editor returned only the Mundo copy; the cyber cluster of the same event should take it."""
+    incident = _unit(1, 0, 0)
+    france = _unit(0, 1, 0)
+    nato = _unit(0, 0, 1)
+    selected = [_story("W", "world_news")]
+    clusters = [
+        _cluster("W", 1, topic="OpenAI model compromised an Australian website"),
+        _cluster("C", 2, topic="An OpenAI model attacked an Australian organisation"),
+        _cluster("W2", 3, topic="France votes in a snap legislative election"),
+        _cluster("W3", 4, topic="NATO summit sets new spending target"),
+    ]
+    articles = {
+        1: _article("world_news", "BBC", "OpenAI model hit Australian site", "https://www.bbc.com/news/openai-au"),
+        2: _article("ciberseguridad", "Krebs", "OpenAI model breached Australian org", "https://krebsonsecurity.com/openai-au"),
+        3: _article("world_news", "AP", "French election", "https://apnews.com/france-election"),
+        4: _article("world_news", "Reuters", "NATO summit", "https://www.reuters.com/nato-summit"),
+    }
+    out = enforce_selection(
+        selected,
+        clusters,
+        limits=DEFAULT_LIMITS,
+        articles_by_id=articles,
+        embeddings={"W": incident, "C": incident.copy(), "W2": france, "W3": nato},
+    )
+    assert [s.cluster_id for s in out if s.category == "ciberseguridad"] == ["C"]
+    assert "W" not in {s.cluster_id for s in out}
+    assert [s.cluster_id for s in out if s.category == "world_news"] == ["W2", "W3"]
+
+
+def test_cross_section_prefers_science_over_technology_for_same_paper():
+    paper = _unit(1, 0, 0)
+    selected = [_story("T", "technology"), _story("S", "science")]
+    clusters = [
+        _cluster("T", 1, topic="A new model architecture cuts training cost"),
+        _cluster("S", 2, topic="Paper reports a new model architecture with lower training cost"),
+    ]
+    articles = {
+        1: _article("technology", "The Verge", "New model architecture", "https://www.theverge.com/ai/model"),
+        2: _article("science", "Nature", "New model architecture", "https://www.nature.com/articles/model"),
+    }
+    out = enforce_selection(
+        selected,
+        clusters,
+        limits=DEFAULT_LIMITS,
+        articles_by_id=articles,
+        embeddings={"T": paper, "S": paper.copy()},
+    )
+    assert [s.cluster_id for s in out] == ["S"]
+    assert out[0].category == "science"
+
+
+def test_cross_section_keeps_events_below_similarity_threshold():
+    selected = [_story("W", "world_news"), _story("C", "ciberseguridad")]
+    clusters = [
+        _cluster("W", 1, topic="Ceasefire talks resume in Cairo"),
+        _cluster("C", 2, topic="Critical VPN vulnerability under active exploit"),
+    ]
+    articles = {
+        1: _article("world_news", "BBC", "Cairo talks", "https://www.bbc.com/news/cairo"),
+        2: _article("ciberseguridad", "Krebs", "VPN flaw", "https://krebsonsecurity.com/vpn"),
+    }
+    # Cosine 0.6 is under the 0.75 history threshold: related beats, different events.
+    embeddings = {"W": _unit(1, 0, 0), "C": _unit(0.6, 0.8, 0)}
+    out = enforce_selection(
+        selected,
+        clusters,
+        limits=DEFAULT_LIMITS,
+        articles_by_id=articles,
+        embeddings=embeddings,
+    )
+    assert {s.cluster_id for s in out} == {"W", "C"}
+
+
+def test_cross_section_does_not_pad_a_section_with_a_near_duplicate():
+    incident = _unit(1, 0, 0)
+    selected = [_story("W1", "world_news"), _story("W2", "world_news")]
+    clusters = [
+        _cluster("W1", 1, topic="OpenAI model compromised an Australian website"),
+        _cluster("W2", 2, topic="Australian site breached by an OpenAI model"),
+    ]
+    articles = {
+        1: _article("world_news", "BBC", "OpenAI model hit Australian site", "https://www.bbc.com/news/openai-au"),
+        2: _article("world_news", "Guardian", "OpenAI model hit Australian site", "https://www.theguardian.com/openai-au"),
+    }
+    out = enforce_selection(
+        selected,
+        clusters,
+        limits=DEFAULT_LIMITS,
+        articles_by_id=articles,
+        embeddings={"W1": incident, "W2": incident.copy()},
+    )
+    assert [s.cluster_id for s in out] == ["W1"]
+
+
+def test_cross_section_does_not_move_story_onto_an_unworthy_cluster():
+    incident = _unit(1, 0, 0)
+    selected = [_story("W", "world_news")]
+    clusters = [
+        _cluster("W", 1, topic="OpenAI model compromised an Australian website"),
+        _cluster("C", 2, topic="Sponsored: OpenAI model story, buy our scanner"),
+    ]
+    articles = {
+        1: _article("world_news", "BBC", "OpenAI model hit Australian site", "https://www.bbc.com/news/openai-au"),
+        2: _article(
+            "ciberseguridad",
+            "Brand",
+            "Sponsored scanner",
+            "https://example.com/branded-content/scanner",
+        ),
+    }
+    out = enforce_selection(
+        selected,
+        clusters,
+        limits=DEFAULT_LIMITS,
+        articles_by_id=articles,
+        embeddings={"W": incident, "C": incident.copy()},
+    )
+    assert [s.cluster_id for s in out] == ["W"]
+    assert out[0].category == "world_news"
+
+
+def test_select_top_stories_applies_cross_section_embeddings(monkeypatch):
+    """The selector must pass topic embeddings into enforcement, not only the quota rules."""
+    from src.core.llm_cluster_maker import LLMClusterMaker
+
+    incident = _unit(1, 0, 0)
+    france = _unit(0, 1, 0)
+
+    def fake_embed(clusters, model_name=None):
+        assert model_name == "test-model"
+        assert {c.id for c in clusters} == {"W", "C", "W2"}
+        return {"W": incident, "C": incident.copy(), "W2": france}
+
+    monkeypatch.setattr("src.core.selection_limits.embeddings_by_cluster_id", fake_embed)
+
+    class _Pick:
+        selected_stories = [
+            _story("W", "world_news"),
+            _story("C", "ciberseguridad"),
+        ]
+
+    maker = LLMClusterMaker.__new__(LLMClusterMaker)
+    maker._pool = MagicMock()
+    maker._pool.invoke.return_value = _Pick()
+    maker._embedding_model_name = "test-model"
+    clusters = [
+        _cluster("W", 1, topic="OpenAI model compromised an Australian website"),
+        _cluster("C", 2, topic="An OpenAI model attacked an Australian organisation"),
+        _cluster("W2", 3, topic="France votes in a snap legislative election"),
+    ]
+    articles = {
+        1: _article("world_news", "BBC", "OpenAI model hit Australian site", "https://www.bbc.com/news/openai-au"),
+        2: _article("ciberseguridad", "Krebs", "OpenAI model breached Australian org", "https://krebsonsecurity.com/openai-au"),
+        3: _article("world_news", "AP", "French election", "https://apnews.com/france-election"),
+    }
+    out = maker.select_top_stories(
+        clusters,
+        interests_map={"world_news": "mundo", "ciberseguridad": "ciber"},
+        articles_by_id=articles,
+        limits=DEFAULT_LIMITS,
+    )
+    assert [s.cluster_id for s in out if s.category == "ciberseguridad"] == ["C"]
+    assert "W" not in {s.cluster_id for s in out}
+    assert "W2" in {s.cluster_id for s in out if s.category == "world_news"}

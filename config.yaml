@@ -12,6 +12,23 @@ project:
     ciberseguridad: 5
     science: 5
   category_order: ["argentina", "world_news", "investigacion", "technology", "ciberseguridad", "science", "business", "actividades"]
+  # When one event is clustered under several sections, keep it in the most
+  # specific beat (earlier wins). A cyber incident stays in ciberseguridad
+  # rather than world_news; a paper stays in science rather than technology;
+  # product news stays in technology rather than world_news. argentina beats
+  # world_news so a national event is not also told under Mundo. Same cosine
+  # threshold as cross-day dedup (src/core/history.py). A section left under
+  # its minimum is filled with the next non-duplicate leftover, or left short.
+  cross_section_priority:
+    - ciberseguridad
+    - science
+    - investigacion
+    - technology
+    - actividades
+    - business
+    - argentina
+    - world_news
+  cross_section_similarity_threshold: 0.75
   # Perfil del lector: se inyecta en el prompt de redacción para calibrar qué
   # dar por sabido y qué explicar. Editá esto para cambiar el tono/las asunciones.
   reader_profile: >-
