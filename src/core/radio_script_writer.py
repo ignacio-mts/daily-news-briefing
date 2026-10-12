@@ -7,6 +7,7 @@ from typing import Dict, List, Any, Iterable, Sequence, Tuple
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 
+from src.core.daily_quote import DailyQuote, is_quote_intro, quote_paragraphs
 from src.core.provider_pool import build_provider_pool, recommended_max_workers
 from src.core.weather import WeatherForecast, format_for_script
 
@@ -36,7 +37,7 @@ _STORY_DENSITY_RULES = """\
 _SYSTEM_PROMPT = """Sos el conductor del resumen diario de noticias. El estilo es el del Financial Times Daily Briefing: directo, denso en información, sin relleno.
 
 Reglas estrictas:
-- El saludo, la fecha, la hora, el clima, los encabezados de categoría y el cierre se agregan en código. NO escribas ningún saludo ("buenos días", "buen día", "buenas tardes", "buenas noches", "hola"), ni la fecha ("Hoy es lunes/martes/..."), ni la hora, ni un bloque de clima, ni el nombre de la categoría, ni la oración de cierre. Empezá directo por las noticias.
+- El saludo, la fecha, la hora, el clima, los encabezados de categoría, la frase del día y el cierre se agregan en código. NO escribas ningún saludo ("buenos días", "buen día", "buenas tardes", "buenas noches", "hola"), ni la fecha ("Hoy es lunes/martes/..."), ni la hora, ni un bloque de clima, ni el nombre de la categoría, ni una frase del día o cita de cierre, ni la oración de cierre. Empezá directo por las noticias.
 - NO inventes encabezados de sección ("Argentina.", "Mundo.", "Tecnología.", etc.): el código los inserta. Escribí SOLO los bloques de noticias de esta categoría.
 """ + _STORY_DENSITY_RULES
 
@@ -49,7 +50,7 @@ HARD LIMIT: cada noticia = 2 párrafos cortos como mucho (titular oral + un pár
 Guión listo para locutar, sin anotaciones."""
 
 _WEATHER_SYSTEM = """Sos el conductor del resumen diario de noticias. Escribí SOLO el bloque corto del clima, en dos o tres oraciones máximo, sonando natural (por ejemplo: 'En Buenos Aires, la jornada arranca con X grados y se espera una máxima de Y, con cielo Z. Para los próximos días...'). Mencioná la máxima, la mínima y la condición de hoy, y resumí brevemente qué se espera mañana y los días siguientes. Usá grados Celsius (no Fahrenheit).
-No escribas saludo, fecha ("Hoy es..."), hora, noticias ni cierre. Voseo natural pero sobrio."""
+No escribas saludo, fecha ("Hoy es..."), hora, noticias, frase del día ni cierre. Voseo natural pero sobrio."""
 
 _WEATHER_USER = """Datos del clima:
 
@@ -312,6 +313,41 @@ def _strip_outro(script: str) -> str:
     ).strip()
 
 
+_INVENTED_QUOTE_INTRO_RE = re.compile(
+    r"^\s*para cerrar,?\s+la frase del d[ií]a\s*:?\s*",
+    re.IGNORECASE,
+)
+
+
+def _strip_invented_daily_quote(script: str) -> str:
+    """Drop a trailing frase del día the model invented.
+
+    The closing quote is owned by code and comes from the curated catalog.
+    Only a block that *opens* with the intro is removed, so a story that
+    merely mentions the words stays.
+    """
+    paras = split_paragraphs(script)
+    changed = True
+    while paras and changed:
+        changed = False
+        if is_quote_intro(paras[-1]):
+            paras.pop()
+            changed = True
+            continue
+        without_intro = _INVENTED_QUOTE_INTRO_RE.sub("", paras[-1]).strip()
+        if without_intro != paras[-1].strip() and (
+            not without_intro or without_intro.startswith(("«", '"', "“"))
+        ):
+            paras.pop()
+            changed = True
+            continue
+        # Intro on its own line, then the invented quotation.
+        if len(paras) >= 2 and is_quote_intro(paras[-2]):
+            del paras[-2:]
+            changed = True
+    return "\n\n".join(paras)
+
+
 def _strip_category_headers(script: str, display_names: Iterable[str]) -> str:
     """Remove standalone spoken category headers the LLM may have invented."""
     names = []
@@ -451,12 +487,14 @@ def assemble_radio_script(
     weather_copy: str,
     category_blocks: Sequence[Tuple[str, str]],
     outro: str = _OUTRO,
+    daily_quote: DailyQuote | None = None,
 ) -> str:
     """Build the final spoken script with deterministic section headers.
 
     Each non-empty category becomes a short standalone header line
-    (`Argentina.`) followed by that category's story copy. Intro, weather
-    and outro are owned by code.
+    (`Argentina.`) followed by that category's story copy. Intro, weather,
+    the frase del día and the outro are owned by code. The quote sits after
+    every news section and before the single sign-off.
     """
     intro = (intro_line or "").strip()
     weather = (weather_copy or "").strip()
@@ -482,6 +520,8 @@ def assemble_radio_script(
         if header:
             parts.append(header)
         parts.append(body)
+    if daily_quote is not None:
+        parts.extend(quote_paragraphs(daily_quote))
     parts.append(outro)
     script = "\n\n".join(parts)
     if intro:
@@ -492,7 +532,8 @@ def assemble_radio_script(
 def _clean_llm_copy(text: str, display_names: Iterable[str]) -> str:
     cleaned = _strip_leading_greeting(text or "")
     cleaned = _strip_category_headers(cleaned, display_names)
-    return _strip_outro(cleaned)
+    cleaned = _strip_outro(cleaned)
+    return _strip_invented_daily_quote(cleaned)
 
 
 class RadioScriptWriter:
@@ -551,6 +592,7 @@ class RadioScriptWriter:
         weather: WeatherForecast | None = None,
         reader_profile: str = "",
         category_order: Sequence[str] | None = None,
+        daily_quote: DailyQuote | None = None,
     ) -> str:
         """
         Takes the redactions dict (category -> list of BriefingItem dicts)
@@ -601,7 +643,7 @@ class RadioScriptWriter:
         )
 
         if not jobs:
-            script = assemble_radio_script(intro_line, "", [])
+            script = assemble_radio_script(intro_line, "", [], daily_quote=daily_quote)
             logger.info(f"Radio script generated ({len(script)} chars)")
             return script
 
@@ -630,7 +672,9 @@ class RadioScriptWriter:
                 continue
             category_blocks.append((_display_name_for(key, display), body))
 
-        script = assemble_radio_script(intro_line, weather_copy, category_blocks)
+        script = assemble_radio_script(
+            intro_line, weather_copy, category_blocks, daily_quote=daily_quote
+        )
 
         logger.info(f"Radio script generated ({len(script)} chars)")
         return script

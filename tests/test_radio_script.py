@@ -540,3 +540,79 @@ def test_write_script_keeps_one_greeting_when_llm_reopens(monkeypatch):
     assert "Inflación de febrero." in script
     assert script.count("Buenos días") == 1
     assert "Buen día" not in script
+
+
+def test_assemble_places_frase_del_dia_after_news_and_before_signoff():
+    from src.core.daily_quote import QUOTE_INTRO, DailyQuote
+
+    quote = DailyQuote(
+        "descartes-pienso",
+        "Pienso, luego existo.",
+        "René Descartes",
+        "Discurso del método, IV",
+    )
+    intro = _build_intro_line("20260313-103500")
+    script = assemble_radio_script(
+        intro,
+        "En Buenos Aires, máxima de dieciocho.",
+        [
+            ("Argentina", "Inflación de febrero.\n\nSegún Infobae, el índice trepó."),
+            ("Mundo", "Tregua en Kiev.\n\nDe acuerdo a Reuters, las partes firmaron."),
+        ],
+        daily_quote=quote,
+    )
+    paras = [p.strip() for p in script.split("\n\n") if p.strip()]
+    _assert_single_show_open(script, intro)
+    assert script.count(_OUTRO) == 1
+    assert paras[-1] == _OUTRO
+    assert paras[-3] == QUOTE_INTRO
+    assert paras[-2] == "«Pienso, luego existo.» René Descartes."
+    assert "Discurso del método" not in script
+    assert paras.index("Según Infobae, el índice trepó.") < paras.index(QUOTE_INTRO)
+    assert paras.index("De acuerdo a Reuters, las partes firmaron.") < paras.index(QUOTE_INTRO)
+    assert paras.index(QUOTE_INTRO) < paras.index(_OUTRO)
+
+
+def test_write_script_replaces_invented_quote_with_catalog_line(monkeypatch):
+    from src.core.daily_quote import QUOTE_INTRO, DailyQuote
+
+    monkeypatch.setattr(
+        "src.core.radio_script_writer.recommended_max_workers",
+        lambda default=4, cap=8: 1,
+    )
+
+    class _InventedQuotePool:
+        def invoke(self, fn, error_prefix=""):
+            return (
+                "Inflación de febrero.\n\n"
+                "Según Infobae, el índice trepó.\n\n"
+                "Para cerrar, la frase del día:\n\n"
+                "«Cita inventada por el modelo.» Nadie."
+            )
+
+    quote = DailyQuote(
+        "descartes-pienso",
+        "Pienso, luego existo.",
+        "René Descartes",
+        "Discurso del método, IV",
+    )
+    writer = RadioScriptWriter(pool=_InventedQuotePool())
+    script = writer.write_script(
+        {"argentina": [_item("Inflación de febrero", "El índice trepó.")]},
+        category_display_names=DISPLAY,
+        folder_name="20260313-103500",
+        category_order=CATEGORY_ORDER,
+        daily_quote=quote,
+    )
+    intro = _build_intro_line("20260313-103500")
+    _assert_single_show_open(script, intro)
+    assert script.count(_OUTRO) == 1
+    assert script.count(QUOTE_INTRO) == 1
+    assert "Cita inventada" not in script
+    assert "«Pienso, luego existo.» René Descartes." in script
+    assert script.strip().endswith(_OUTRO)
+
+
+def test_prompt_forbids_a_model_written_frase_del_dia():
+    assert "frase del día" in _SYSTEM_PROMPT
+    assert "ni una frase del día" in _SYSTEM_PROMPT

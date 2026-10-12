@@ -8,6 +8,7 @@ import yaml
 from rich.console import Console
 from rich.panel import Panel
 
+from src.core.daily_quote import QUOTE_HISTORY_PATH, quote_for_briefing
 from src.core.radio_script_writer import RadioScriptWriter
 from src.core.weather import WeatherForecast
 
@@ -83,6 +84,16 @@ def run_write_script(target_dir: str = None) -> str | None:
         except Exception as e:
             console.print(f"[bold yellow]Warning: could not load weather.json ({e}) — skipping weather block.[/bold yellow]")
 
+    daily_quote = None
+    try:
+        daily_quote = quote_for_briefing(
+            os.path.basename(target_dir), path=QUOTE_HISTORY_PATH
+        )
+    except Exception as e:
+        console.print(
+            f"[bold yellow]Warning: frase del día unavailable ({e}) — continuing without it.[/bold yellow]"
+        )
+
     console.rule("[bold cyan]Step 6a: Writing Radio Script (Gemini LLM)[/bold cyan]")
     try:
         writer = RadioScriptWriter()
@@ -93,6 +104,7 @@ def run_write_script(target_dir: str = None) -> str | None:
             weather=weather,
             reader_profile=reader_profile,
             category_order=category_order,
+            daily_quote=daily_quote,
         )
     except Exception as e:
         console.print(f"[bold red]Failed to generate radio script: {e}[/bold red]")

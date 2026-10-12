@@ -8,7 +8,13 @@ import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from src.core.daily_quote import is_quote_intro
+
 logger = logging.getLogger("news_briefing")
+
+# Beat before "Para cerrar, la frase del día", longer than a section-header gap
+# so the close doesn't run into the last story.
+QUOTE_LEAD_IN_MS = 800
 
 _MAX_WORKERS = 2  # keep well below RPM quota limits
 _RETRY_BASE_DELAY = 3  # seconds
@@ -538,12 +544,14 @@ class AudioMaker:
         output_path: str,
         chunk_texts: list[str] | None = None,
         header_gap_ms: int = 500,
+        quote_gap_ms: int = QUOTE_LEAD_IN_MS,
     ):
         """Concatenate WAV files using soundfile + numpy (handles non-standard headers).
 
         When `chunk_texts` is provided, a short pause is inserted after each
         category-header chunk so section announcements don't run into the
-        following story.
+        following story. The frase del día gets a longer pause *before* its
+        intro ("Para cerrar, la frase del día:").
         """
         import numpy as np
         import soundfile as sf
@@ -554,6 +562,16 @@ class AudioMaker:
             data, sr = sf.read(path, dtype="int16", always_2d=False)
             if sample_rate is None:
                 sample_rate = sr
+            starts_quote = bool(
+                chunk_texts
+                and i > 0
+                and i < len(chunk_texts)
+                and is_quote_intro(chunk_texts[i])
+            )
+            if starts_quote and quote_gap_ms > 0:
+                all_frames.append(
+                    AudioMaker._silence_frames(sample_rate, data, gap_ms=quote_gap_ms)
+                )
             all_frames.append(data)
             is_header = bool(
                 chunk_texts
@@ -575,19 +593,29 @@ class AudioMaker:
         - intro   → first paragraph, own chunk
         - category header → own chunk
         - story   → headline + body, paired 2 stories per chunk to halve API calls
+        - frase del día → intro line and quote, each its own chunk (never glued
+          onto the previous story, so the lead-in pause stays in front of it)
         - outro   → last paragraph, own chunk
         """
         paragraphs = [p.strip() for p in re.split(r"\n\n+", text) if p.strip()]
         if len(paragraphs) <= 2:
             return paragraphs
 
+        last_idx = len(paragraphs) - 1
+        # The closing quote sits immediately before the sign-off. Pull it out
+        # before story pairing so a long quote is not absorbed as story body.
+        quote_start = last_idx
+        if last_idx >= 1 and is_quote_intro(paragraphs[last_idx - 1]):
+            quote_start = last_idx - 1
+        elif last_idx >= 2 and is_quote_intro(paragraphs[last_idx - 2]):
+            quote_start = last_idx - 2
+
         chunks = [paragraphs[0]]  # intro
         i = 1
-        last_idx = len(paragraphs) - 1
 
-        while i < last_idx:
+        while i < quote_start:
             para = paragraphs[i]
-            if len(para) <= 100 and i + 1 < last_idx:
+            if len(para) <= 100 and i + 1 < quote_start:
                 next_para = paragraphs[i + 1]
                 if len(next_para) <= 100:
                     # Both short → category header, own chunk
@@ -597,7 +625,7 @@ class AudioMaker:
                     # Headline + body → story; try to pair with next story
                     story = para + "\n\n" + next_para
                     i += 2
-                    if (i + 1 < last_idx
+                    if (i + 1 < quote_start
                             and len(paragraphs[i]) <= 100
                             and len(paragraphs[i + 1]) > 100):
                         story += "\n\n" + paragraphs[i] + "\n\n" + paragraphs[i + 1]
@@ -607,5 +635,7 @@ class AudioMaker:
                 chunks.append(para)
                 i += 1
 
-        chunks.append(paragraphs[last_idx])  # outro
+        while i <= last_idx:
+            chunks.append(paragraphs[i])  # quote intro, quote, then outro
+            i += 1
         return chunks

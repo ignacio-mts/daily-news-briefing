@@ -19,5 +19,5 @@ services:
       # Set to "true" to run once and exit (e.g. if you prefer the NAS scheduler).
       RUN_ONCE: "false"
     volumes:
-      # Persist briefing history (cross-day dedup) and the generated outputs.
+      # Persist briefing history (cross-day dedup), quote history, and outputs.
       - ./workspace:/app/workspace

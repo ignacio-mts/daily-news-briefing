@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import List, Dict
 from jinja2 import Environment, BaseLoader
 from weasyprint import HTML
+from src.core.daily_quote import DailyQuote
 from src.core.llm_editor import BriefingItem
 from src.core.weather import WeatherForecast, _day_label
 
@@ -265,6 +266,27 @@ BRIEFING_TEMPLATE = """
             color: #999;
             margin: 0;
         }
+
+        .daily-quote {
+            margin-top: 2.6em;
+            padding-top: 1.2em;
+            border-top: 0.5pt solid #ccc;
+        }
+
+        .daily-quote .quote-text {
+            font-size: 11.5pt;
+            font-style: italic;
+            color: #111;
+            margin: 0 0 0.45em 0;
+            line-height: 1.5;
+        }
+
+        .daily-quote .quote-author {
+            font-size: 9pt;
+            color: #555;
+            margin: 0;
+            letter-spacing: 0.03em;
+        }
     </style>
 </head>
 <body>
@@ -327,6 +349,14 @@ BRIEFING_TEMPLATE = """
     </div>
     {% endif %}
     {% endfor %}
+
+    {% if daily_quote %}
+    <div class="daily-quote">
+        <h2>Frase del día</h2>
+        <p class="quote-text">«{{ daily_quote.text }}»</p>
+        <p class="quote-author">{{ daily_quote.author }}</p>
+    </div>
+    {% endif %}
 </body>
 </html>
 """
@@ -350,6 +380,7 @@ class PDFMaker:
         output_path: str,
         folder_name: str = None,
         weather: WeatherForecast | None = None,
+        daily_quote: DailyQuote | None = None,
     ) -> bool:
         """Generates a PDF from the mapped content (category -> list of stories)."""
         logger.info(f"Generating PDF at {output_path}")
@@ -407,6 +438,7 @@ class PDFMaker:
             category_names=_CATEGORY_NAMES,
             logo_data_uri=logo_data_uri,
             weather=weather_view,
+            daily_quote=daily_quote,
         )
 
         try:

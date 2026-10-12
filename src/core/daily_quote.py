@@ -1,0 +1,724 @@
+"""Curated 'frase del día' for the closing of the briefing.
+
+Quotes are a fixed, sourced list in this module. Nothing here asks an LLM
+to invent a line. History of which quote aired on which briefing date is a
+JSONL file, same idea as ``workspace/briefing_history.jsonl``: pruned on
+write, cached in CI, and kept on the Docker volume via ``./workspace``.
+
+A quote used on date D stays ineligible through D+60 (it may return on
+D+61). The same calendar day always replays the quote already recorded.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import logging
+import os
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Iterable, Sequence
+from zoneinfo import ZoneInfo
+
+logger = logging.getLogger("news_briefing")
+
+QUOTE_HISTORY_PATH = "workspace/quote_history.jsonl"
+QUOTE_REUSE_WINDOW_DAYS = 60
+QUOTE_INTRO = "Para cerrar, la frase del día:"
+_BRIEFING_TZ = ZoneInfo("America/Argentina/Buenos_Aires")
+
+
+@dataclass(frozen=True)
+class DailyQuote:
+    """A real, attributed line. ``source`` is metadata and is never spoken."""
+
+    id: str
+    text: str
+    author: str
+    source: str
+
+
+# Short lines from philosophers, scientists, writers, and historical figures.
+# Each ``source`` is the work or occasion the line comes from. Prefer a
+# published wording over a popular paraphrase; do not add a line that cannot
+# be tied to a real text.
+QUOTES: tuple[DailyQuote, ...] = (
+    DailyQuote(
+        "socrates-apologia-vida",
+        "Una vida sin examen no merece ser vivida.",
+        "Sócrates",
+        "Platón, Apología de Sócrates, 38a",
+    ),
+    DailyQuote(
+        "epicteto-enquiridion-juicios",
+        "No son las cosas las que nos perturban, sino los juicios que hacemos de ellas.",
+        "Epicteto",
+        "Enquiridión, 5",
+    ),
+    DailyQuote(
+        "epicteto-enquiridion-depende",
+        "Hay cosas que dependen de nosotros y otras que no.",
+        "Epicteto",
+        "Enquiridión, 1",
+    ),
+    DailyQuote(
+        "marco-aurelio-venganza",
+        "La mejor venganza es no parecerse a quien hizo el daño.",
+        "Marco Aurelio",
+        "Meditaciones, VI, 6",
+    ),
+    DailyQuote(
+        "marco-aurelio-diez-mil",
+        "No actúes como si fueras a vivir diez mil años.",
+        "Marco Aurelio",
+        "Meditaciones, IV, 17",
+    ),
+    DailyQuote(
+        "marco-aurelio-retiro",
+        "Retírate en ti mismo: en ninguna parte hallarás un retiro más sereno.",
+        "Marco Aurelio",
+        "Meditaciones, IV, 3",
+    ),
+    DailyQuote(
+        "seneca-brevedad",
+        "No es que tengamos poco tiempo, sino que perdemos mucho.",
+        "Séneca",
+        "De la brevedad de la vida, I",
+    ),
+    DailyQuote(
+        "seneca-atreverse",
+        "No es porque las cosas sean difíciles que no nos atrevemos; es porque no nos atrevemos que son difíciles.",
+        "Séneca",
+        "Cartas a Lucilio, 104",
+    ),
+    DailyQuote(
+        "seneca-ensenar",
+        "Mientras enseñamos, aprendemos.",
+        "Séneca",
+        "Cartas a Lucilio, 7",
+    ),
+    DailyQuote(
+        "seneca-tiempo",
+        "Reclama para ti el tiempo que hasta ahora se te iba.",
+        "Séneca",
+        "Cartas a Lucilio, 1",
+    ),
+    DailyQuote(
+        "heraclito-rio",
+        "No es posible entrar dos veces en el mismo río.",
+        "Heráclito",
+        "Fragmento B91",
+    ),
+    DailyQuote(
+        "heraclito-caracter",
+        "El carácter de una persona es su destino.",
+        "Heráclito",
+        "Fragmento B119",
+    ),
+    DailyQuote(
+        "aristoteles-justicia",
+        "Nos hacemos justos practicando la justicia.",
+        "Aristóteles",
+        "Ética a Nicómaco, II, 1",
+    ),
+    DailyQuote(
+        "confucio-aprender",
+        "Aprender sin pensar es inútil; pensar sin aprender, peligroso.",
+        "Confucio",
+        "Analectas, II, 15",
+    ),
+    DailyQuote(
+        "confucio-reciprocidad",
+        "No impongas a los demás lo que no quieres para ti.",
+        "Confucio",
+        "Analectas, XV, 24",
+    ),
+    DailyQuote(
+        "laotse-paso",
+        "Un viaje de mil leguas comienza con un solo paso.",
+        "Lao-Tsé",
+        "Tao Te Ching, 64",
+    ),
+    DailyQuote(
+        "dhammapada-odio",
+        "El odio no se aplaca con odio; se aplaca con la ausencia de odio.",
+        "Buda",
+        "Dhammapada, 5",
+    ),
+    DailyQuote(
+        "descartes-pienso",
+        "Pienso, luego existo.",
+        "René Descartes",
+        "Discurso del método, IV",
+    ),
+    DailyQuote(
+        "pascal-corazon",
+        "El corazón tiene razones que la razón no conoce.",
+        "Blaise Pascal",
+        "Pensamientos",
+    ),
+    DailyQuote(
+        "spinoza-comprender",
+        "No reír, no llorar, ni detestar, sino comprender.",
+        "Baruch Spinoza",
+        "Tratado político, I, 4",
+    ),
+    DailyQuote(
+        "rousseau-cadenas",
+        "El hombre nace libre y en todas partes está encadenado.",
+        "Jean-Jacques Rousseau",
+        "El contrato social, I, 1",
+    ),
+    DailyQuote(
+        "voltaire-jardin",
+        "Hay que cultivar nuestro jardín.",
+        "Voltaire",
+        "Cándido, capítulo 30",
+    ),
+    DailyQuote(
+        "horacio-sapere",
+        "Atrévete a saber.",
+        "Horacio",
+        "Epístolas, I, 2, 40; lema que Kant retoma en ¿Qué es la Ilustración?",
+    ),
+    DailyQuote(
+        "montesquieu-leyes",
+        "Las leyes inútiles debilitan a las necesarias.",
+        "Montesquieu",
+        "Del espíritu de las leyes",
+    ),
+    DailyQuote(
+        "mill-soberano",
+        "Sobre su propio cuerpo y su propia mente, el individuo es soberano.",
+        "John Stuart Mill",
+        "Sobre la libertad, capítulo I",
+    ),
+    DailyQuote(
+        "wollstonecraft-poder",
+        "No quiero que las mujeres tengan poder sobre los hombres, sino sobre sí mismas.",
+        "Mary Wollstonecraft",
+        "Vindicación de los derechos de la mujer",
+    ),
+    DailyQuote(
+        "nietzsche-fuerte",
+        "Lo que no me mata me hace más fuerte.",
+        "Friedrich Nietzsche",
+        "Crepúsculo de los ídolos, Máximas y flechas, 8",
+    ),
+    DailyQuote(
+        "nietzsche-caos",
+        "Hay que tener un caos dentro de sí para dar a luz una estrella danzante.",
+        "Friedrich Nietzsche",
+        "Así habló Zaratustra, prólogo",
+    ),
+    DailyQuote(
+        "camus-verano",
+        "En medio del invierno aprendí que había en mí un verano invencible.",
+        "Albert Camus",
+        "El verano, «Retorno a Tipasa»",
+    ),
+    DailyQuote(
+        "camus-sisifo",
+        "Hay que imaginarse a Sísifo feliz.",
+        "Albert Camus",
+        "El mito de Sísifo",
+    ),
+    DailyQuote(
+        "sartre-libre",
+        "El hombre está condenado a ser libre.",
+        "Jean-Paul Sartre",
+        "El existencialismo es un humanismo",
+    ),
+    DailyQuote(
+        "beauvoir-mujer",
+        "No se nace mujer: se llega a serlo.",
+        "Simone de Beauvoir",
+        "El segundo sexo",
+    ),
+    DailyQuote(
+        "weil-atencion",
+        "La atención es la forma más rara y pura de la generosidad.",
+        "Simone Weil",
+        "Carta a Joë Bousquet, 1942",
+    ),
+    DailyQuote(
+        "frankl-cambiarse",
+        "Cuando ya no podemos cambiar una situación, se nos desafía a cambiarnos a nosotros mismos.",
+        "Viktor Frankl",
+        "El hombre en busca de sentido",
+    ),
+    DailyQuote(
+        "cervantes-obras",
+        "Cada uno es hijo de sus obras.",
+        "Miguel de Cervantes",
+        "Don Quijote de la Mancha",
+    ),
+    DailyQuote(
+        "cervantes-lee",
+        "El que lee mucho y anda mucho, ve mucho y sabe mucho.",
+        "Miguel de Cervantes",
+        "Don Quijote de la Mancha, II, 25",
+    ),
+    DailyQuote(
+        "machado-camino",
+        "Caminante, no hay camino: se hace camino al andar.",
+        "Antonio Machado",
+        "Proverbios y cantares, XXIX",
+    ),
+    DailyQuote(
+        "borges-biblioteca",
+        "Siempre imaginé que el Paraíso sería una especie de biblioteca.",
+        "Jorge Luis Borges",
+        "Dicho suyo, repetido en entrevistas",
+    ),
+    DailyQuote(
+        "garcia-marquez-recuerda",
+        "La vida no es la que uno vivió, sino la que uno recuerda y cómo la recuerda para contarla.",
+        "Gabriel García Márquez",
+        "Vivir para contarla",
+    ),
+    DailyQuote(
+        "benedetti-rindas",
+        "No te rindas, aún estás a tiempo de alcanzar y comenzar de nuevo.",
+        "Mario Benedetti",
+        "Poema «No te rindas»",
+    ),
+    DailyQuote(
+        "galeano-utopia",
+        "¿Para qué sirve la utopía? Para eso sirve: para caminar.",
+        "Eduardo Galeano",
+        "Ventana sobre la utopía",
+    ),
+    DailyQuote(
+        "ortega-circunstancia",
+        "Yo soy yo y mi circunstancia.",
+        "José Ortega y Gasset",
+        "Meditaciones del Quijote",
+    ),
+    DailyQuote(
+        "sorjuana-ignoro",
+        "No estudio para escribir, ni menos para enseñar, sino por ver si con estudiar ignoro menos.",
+        "Sor Juana Inés de la Cruz",
+        "Respuesta a Sor Filotea de la Cruz",
+    ),
+    DailyQuote(
+        "juarez-paz",
+        "Entre los individuos, como entre las naciones, el respeto al derecho ajeno es la paz.",
+        "Benito Juárez",
+        "Manifiesto, 15 de julio de 1867",
+    ),
+    DailyQuote(
+        "marti-libertad",
+        "La libertad es el derecho de todo hombre a ser honrado y a pensar y hablar sin hipocresía.",
+        "José Martí",
+        "Escritos políticos",
+    ),
+    DailyQuote(
+        "bolivar-luces",
+        "La moral y las luces son nuestras primeras necesidades.",
+        "Simón Bolívar",
+        "Discurso de Angostura, 1819",
+    ),
+    DailyQuote(
+        "mistral-nino",
+        "Muchas cosas que necesitamos pueden esperar. El niño no.",
+        "Gabriela Mistral",
+        "Escritos sobre la educación",
+    ),
+    DailyQuote(
+        "cortazar-encontrarnos",
+        "Andábamos sin buscarnos, pero sabiendo que andábamos para encontrarnos.",
+        "Julio Cortázar",
+        "Rayuela",
+    ),
+    DailyQuote(
+        "einstein-imaginacion",
+        "La imaginación es más importante que el conocimiento.",
+        "Albert Einstein",
+        "Saturday Evening Post, 26 de octubre de 1929",
+    ),
+    DailyQuote(
+        "einstein-bicicleta",
+        "La vida es como andar en bicicleta. Para mantener el equilibrio hay que seguir en movimiento.",
+        "Albert Einstein",
+        "Carta a Eduard Einstein, 5 de febrero de 1930",
+    ),
+    DailyQuote(
+        "newton-gigantes",
+        "Si he visto más lejos, es porque me alcé sobre hombros de gigantes.",
+        "Isaac Newton",
+        "Carta a Robert Hooke, 5 de febrero de 1675",
+    ),
+    DailyQuote(
+        "darwin-amor",
+        "El amor por todas las criaturas vivas es el más noble atributo del ser humano.",
+        "Charles Darwin",
+        "El origen del hombre",
+    ),
+    DailyQuote(
+        "curie-belleza",
+        "Estoy entre quienes piensan que la ciencia tiene una gran belleza.",
+        "Marie Curie",
+        "Pierre Curie (biografía)",
+    ),
+    DailyQuote(
+        "feynman-enganarte",
+        "El primer principio es no engañarte a ti mismo, y tú eres la persona más fácil de engañar.",
+        "Richard Feynman",
+        "Cargo Cult Science, Caltech, 1974",
+    ),
+    DailyQuote(
+        "sagan-pensar",
+        "La ciencia es una manera de pensar, mucho más que un cuerpo de conocimiento.",
+        "Carl Sagan",
+        "El mundo y sus demonios",
+    ),
+    DailyQuote(
+        "sagan-estrellas",
+        "Estamos hechos de materia estelar.",
+        "Carl Sagan",
+        "Cosmos",
+    ),
+    DailyQuote(
+        "galileo-matematica",
+        "Está escrito en lengua matemática, y los caracteres son triángulos, círculos y otras figuras geométricas.",
+        "Galileo Galilei",
+        "Il Saggiatore, 1623",
+    ),
+    DailyQuote(
+        "carson-naturaleza",
+        "En la naturaleza nada existe solo.",
+        "Rachel Carson",
+        "Primavera silenciosa",
+    ),
+    DailyQuote(
+        "lovelace-jacquard",
+        "El motor analítico teje patrones algebraicos, igual que el telar de Jacquard teje flores y hojas.",
+        "Ada Lovelace",
+        "Notas sobre el boceto de la máquina analítica, Nota A",
+    ),
+    DailyQuote(
+        "goodall-diferencia",
+        "Lo que haces marca una diferencia, y tienes que decidir qué diferencia quieres marcar.",
+        "Jane Goodall",
+        "Discursos y escritos",
+    ),
+    DailyQuote(
+        "leonardo-timon",
+        "Quien se enamora de la práctica sin la ciencia es como el piloto que entra al mar sin timón ni brújula.",
+        "Leonardo da Vinci",
+        "Tratado de la pintura",
+    ),
+    DailyQuote(
+        "mlk-injusticia",
+        "La injusticia en cualquier lugar es una amenaza para la justicia en todas partes.",
+        "Martin Luther King",
+        "Carta desde la cárcel de Birmingham, 1963",
+    ),
+    DailyQuote(
+        "mlk-amor",
+        "El odio no puede expulsar al odio; solo el amor puede hacerlo.",
+        "Martin Luther King",
+        "La fuerza de amar",
+    ),
+    DailyQuote(
+        "mandela-odio",
+        "Nadie nace odiando a otra persona por el color de su piel.",
+        "Nelson Mandela",
+        "El largo camino hacia la libertad",
+    ),
+    DailyQuote(
+        "malala-lapiz",
+        "Un niño, un maestro, un libro y un lápiz pueden cambiar el mundo.",
+        "Malala Yousafzai",
+        "Discurso ante la Asamblea General de la ONU, 12 de julio de 2013",
+    ),
+    DailyQuote(
+        "frank-bondad",
+        "A pesar de todo, sigo creyendo que en el fondo las personas son buenas.",
+        "Ana Frank",
+        "Diario, 15 de julio de 1944",
+    ),
+    DailyQuote(
+        "keller-aventura",
+        "La vida es una aventura audaz, o no es nada.",
+        "Helen Keller",
+        "Let Us Have Faith",
+    ),
+    DailyQuote(
+        "douglass-lucha",
+        "Si no hay lucha, no hay progreso.",
+        "Frederick Douglass",
+        "Discurso «West India Emancipation», 1857",
+    ),
+    DailyQuote(
+        "roosevelt-inferior",
+        "Nadie puede hacerte sentir inferior sin tu consentimiento.",
+        "Eleanor Roosevelt",
+        "This Is My Story, 1937",
+    ),
+    DailyQuote(
+        "woolf-habitacion",
+        "Una mujer debe tener dinero y una habitación propia para escribir.",
+        "Virginia Woolf",
+        "Una habitación propia",
+    ),
+    DailyQuote(
+        "wilde-estrellas",
+        "Todos estamos en la cuneta, pero algunos miramos las estrellas.",
+        "Oscar Wilde",
+        "El abanico de lady Windermere",
+    ),
+    DailyQuote(
+        "dickinson-esperanza",
+        "La esperanza es esa cosa con plumas que se posa en el alma.",
+        "Emily Dickinson",
+        "«Hope is the thing with feathers»",
+    ),
+    DailyQuote(
+        "whitman-multitudes",
+        "Soy inmenso, contengo multitudes.",
+        "Walt Whitman",
+        "Canto de mí mismo, 51",
+    ),
+    DailyQuote(
+        "thoreau-bosques",
+        "Fui a los bosques porque quería vivir deliberadamente.",
+        "Henry David Thoreau",
+        "Walden",
+    ),
+    DailyQuote(
+        "twain-valor",
+        "El valor es resistencia al miedo, dominio del miedo, no ausencia de miedo.",
+        "Mark Twain",
+        "Pudd'nhead Wilson, «El calendario de Pudd'nhead Wilson»",
+    ),
+    DailyQuote(
+        "angelou-levanto",
+        "Y aun así, me levanto.",
+        "Maya Angelou",
+        "Poema «Still I Rise»",
+    ),
+    DailyQuote(
+        "morrison-libro",
+        "Si hay un libro que quieres leer y todavía no existe, tienes que escribirlo.",
+        "Toni Morrison",
+        "Discurso ante el Ohio Arts Council, 1981",
+    ),
+    DailyQuote(
+        "baldwin-enfrentar",
+        "No todo lo que se enfrenta se puede cambiar, pero nada puede cambiarse hasta que se enfrenta.",
+        "James Baldwin",
+        "«As Much Truth as One Can Bear», The New York Times, 1962",
+    ),
+    DailyQuote(
+        "lorde-herramientas",
+        "Las herramientas del amo nunca desmantelarán la casa del amo.",
+        "Audre Lorde",
+        "«The Master's Tools Will Never Dismantle the Master's House», 1979",
+    ),
+    DailyQuote(
+        "hooks-amor",
+        "El amor es un acto de voluntad: a la vez una intención y una acción.",
+        "bell hooks",
+        "All About Love",
+    ),
+    DailyQuote(
+        "gibran-trabajo",
+        "El trabajo es amor hecho visible.",
+        "Khalil Gibran",
+        "El profeta",
+    ),
+    DailyQuote(
+        "huxley-hechos",
+        "Los hechos no dejan de existir porque se los ignore.",
+        "Aldous Huxley",
+        "Proper Studies, 1927",
+    ),
+    DailyQuote(
+        "wiesel-indiferencia",
+        "Lo contrario del amor no es el odio, sino la indiferencia.",
+        "Elie Wiesel",
+        "Entrevista, U.S. News & World Report, 27 de octubre de 1986",
+    ),
+    DailyQuote(
+        "levi-conocer",
+        "Si comprender es imposible, conocer es necesario, porque lo que pasó puede volver a ocurrir.",
+        "Primo Levi",
+        "Si esto es un hombre, apéndice",
+    ),
+    DailyQuote(
+        "popper-ignorancia",
+        "Nuestro conocimiento solo puede ser finito; nuestra ignorancia es necesariamente infinita.",
+        "Karl Popper",
+        "Conjeturas y refutaciones",
+    ),
+    DailyQuote(
+        "huerta-si-se-puede",
+        "Sí se puede.",
+        "Dolores Huerta",
+        "Lema de la huelga de la United Farm Workers, 1972",
+    ),
+)
+
+
+def is_quote_intro(text: str) -> bool:
+    """True when `text` opens the spoken frase-del-día close."""
+    raw = (text or "").strip().lower()
+    if not raw:
+        return False
+    first = raw.splitlines()[0].strip().rstrip(".")
+    bare = QUOTE_INTRO.lower().rstrip(":")
+    return first == bare or first.startswith(bare + ":")
+
+
+def spoken_quote(quote: DailyQuote) -> str:
+    """Quote plus author, ready to be read aloud."""
+    return f"«{quote.text.strip()}» {quote.author.strip()}."
+
+
+def quote_paragraphs(quote: DailyQuote) -> list[str]:
+    """Intro line, then the quote. A blank line between them is a spoken beat."""
+    return [QUOTE_INTRO, spoken_quote(quote)]
+
+
+def date_from_folder(folder_name: str | None) -> date:
+    """Briefing day from a harvest folder like '20260313-103500'.
+
+    The folder stamp is America/Argentina/Buenos_Aires. Without one, use
+    today's date in that timezone.
+    """
+    name = folder_name or ""
+    if len(name) >= 8 and name[:8].isdigit():
+        return date(int(name[0:4]), int(name[4:6]), int(name[6:8]))
+    return datetime.now(_BRIEFING_TZ).date()
+
+
+def _parse_date(value: str) -> date | None:
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return None
+
+
+def _by_id(quotes: Sequence[DailyQuote]) -> dict[str, DailyQuote]:
+    return {quote.id: quote for quote in quotes}
+
+
+def select_daily_quote(
+    on: date,
+    history: Sequence[dict],
+    quotes: Sequence[DailyQuote] = QUOTES,
+    window_days: int = QUOTE_REUSE_WINDOW_DAYS,
+) -> DailyQuote:
+    """Pick a quote for `on` that was not used in the previous `window_days`.
+
+    If this date already has a recorded quote that is still in the catalog,
+    return that one (a second run the same morning does not rotate). When
+    every quote was used inside the window, reuse the one aired longest ago.
+    """
+    if not quotes:
+        raise ValueError("quote catalog is empty")
+
+    known = _by_id(quotes)
+    on_key = on.isoformat()
+    for entry in reversed(list(history)):
+        if entry.get("date") == on_key and entry.get("id") in known:
+            return known[entry["id"]]
+
+    cutoff = on - timedelta(days=window_days)
+    used: set[str] = set()
+    last_used: dict[str, date] = {}
+    for entry in history:
+        quoted_on = _parse_date(str(entry.get("date", "")))
+        quote_id = entry.get("id")
+        if quoted_on is None or not quote_id or quote_id not in known:
+            continue
+        if quoted_on >= cutoff:
+            used.add(quote_id)
+        previous = last_used.get(quote_id)
+        if previous is None or quoted_on > previous:
+            last_used[quote_id] = quoted_on
+
+    available = [quote for quote in quotes if quote.id not in used]
+    if available:
+        return available[0]
+
+    def _oldest(quote: DailyQuote) -> tuple[date, int]:
+        return (last_used.get(quote.id, date.min), quotes.index(quote))
+
+    return min(quotes, key=_oldest)
+
+
+def _prune(history: Iterable[dict], on: date, window_days: int) -> list[dict]:
+    cutoff = on - timedelta(days=window_days)
+    kept: list[dict] = []
+    for entry in history:
+        quoted_on = _parse_date(str(entry.get("date", "")))
+        quote_id = entry.get("id")
+        if quoted_on is None or not quote_id:
+            continue
+        if quoted_on >= cutoff:
+            kept.append({"date": quoted_on.isoformat(), "id": quote_id})
+    return kept
+
+
+def _read_history_lines(raw: str) -> list[dict]:
+    entries: list[dict] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            logger.warning("Skipping malformed quote-history line")
+            continue
+        if isinstance(entry, dict):
+            entries.append(entry)
+    return entries
+
+
+def _upsert_today(history: Sequence[dict], on: date, quote_id: str) -> list[dict]:
+    on_key = on.isoformat()
+    kept = [entry for entry in history if entry.get("date") != on_key]
+    kept.append({"date": on_key, "id": quote_id})
+    return kept
+
+
+def quote_for_briefing(
+    folder_name: str | None,
+    path: str = QUOTE_HISTORY_PATH,
+    on: date | None = None,
+    quotes: Sequence[DailyQuote] = QUOTES,
+    window_days: int = QUOTE_REUSE_WINDOW_DAYS,
+) -> DailyQuote:
+    """Select today's quote and remember it. Safe if publish and script run together."""
+    briefing_date = on or date_from_folder(folder_name)
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+
+    with open(path, "a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            handle.seek(0)
+            history = _read_history_lines(handle.read())
+            chosen = select_daily_quote(
+                briefing_date, history, quotes=quotes, window_days=window_days
+            )
+            updated = _prune(
+                _upsert_today(history, briefing_date, chosen.id),
+                briefing_date,
+                window_days,
+            )
+            handle.seek(0)
+            handle.truncate()
+            for entry in updated:
+                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            handle.flush()
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+    logger.info("Frase del día: %s (%s)", chosen.id, chosen.author)
+    return chosen

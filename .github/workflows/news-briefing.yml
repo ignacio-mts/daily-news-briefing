@@ -49,10 +49,12 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: uv run playwright install-deps chromium
 
-      - name: Restore briefing history (for dedup)
+      - name: Restore briefing history (for dedup and frase del día)
         uses: actions/cache@v4
         with:
-          path: workspace/briefing_history.jsonl
+          path: |
+            workspace/briefing_history.jsonl
+            workspace/quote_history.jsonl
           key: briefing-history-${{ github.run_id }}
           restore-keys: |
             briefing-history-

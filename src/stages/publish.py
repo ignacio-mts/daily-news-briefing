@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from rich.console import Console
 from rich.panel import Panel
 
+from src.core.daily_quote import QUOTE_HISTORY_PATH, quote_for_briefing
 from src.core.pdf_maker import PDFMaker
 from src.core.llm_editor import BriefingItem
 from src.core.weather import WeatherForecast
@@ -73,7 +74,21 @@ def run_publish(target_dir: str = None):
     output_filename = f"briefing_{ts_formatted}.pdf"
     output_path = os.path.join(target_dir, output_filename)
 
-    if publisher.generate_pdf(final_content, output_path, folder_name=timestamp_str, weather=weather):
+    daily_quote = None
+    try:
+        daily_quote = quote_for_briefing(timestamp_str, path=QUOTE_HISTORY_PATH)
+    except Exception as e:
+        console.print(
+            f"[bold yellow]Warning: frase del día unavailable ({e}) — continuing without it.[/bold yellow]"
+        )
+
+    if publisher.generate_pdf(
+        final_content,
+        output_path,
+        folder_name=timestamp_str,
+        weather=weather,
+        daily_quote=daily_quote,
+    ):
         console.print(Panel(f"[bold green]Briefing Ready![/bold green]\nPath: [blue]{output_path}[/blue]", title="Success"))
         return output_path
     else:
