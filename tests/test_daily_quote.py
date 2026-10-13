@@ -4,6 +4,7 @@ import json
 import threading
 from datetime import date, timedelta
 
+import pytest
 from jinja2 import BaseLoader, Environment
 
 from src.core.daily_quote import (
@@ -12,8 +13,10 @@ from src.core.daily_quote import (
     QUOTES,
     DailyQuote,
     quote_for_briefing,
+    quote_is_moderation_sensitive,
     select_daily_quote,
     spoken_quote,
+    text_has_moderation_stem,
 )
 from src.core.pdf_maker import BRIEFING_TEMPLATE
 from src.core.radio_script_writer import _OUTRO, _build_intro_line, assemble_radio_script
@@ -154,6 +157,97 @@ def test_parallel_runs_record_a_single_quote_for_the_day(tmp_path):
     assert len(set(found)) == 1
     lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     assert len(lines) == 1
+
+
+# Spoken lines OpenRouter TTS has rejected, or that use the same stems
+# (vida/vivir, matar, …). They stay in the catalog; selection must skip them.
+_MODERATION_BLOCKED_IDS = {
+    "socrates-apologia-vida",
+    "marco-aurelio-diez-mil",
+    "nietzsche-fuerte",
+    "garcia-marquez-recuerda",
+    "einstein-bicicleta",
+    "darwin-amor",
+    "keller-aventura",
+    "thoreau-bosques",
+}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "vida",
+        "Una vida sin examen no merece ser vivida.",
+        "vivir",
+        "murió",
+        "la muerte",
+        "morir",
+        "matar",
+        "no me mata",
+        "suicidio",
+        "sangre",
+    ],
+)
+def test_moderation_stems_match_the_words_tts_rejects(text):
+    assert text_has_moderation_stem(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Pienso, luego existo.",
+        "Hay que olvidar la ofensa.",
+        "La matemática no miente.",
+        "No es que tengamos poco tiempo, sino que perdemos mucho.",
+    ],
+)
+def test_moderation_stems_ignore_substrings_and_bibliographic_titles(text):
+    # "olvidar" contains "vida"; "matemática" starts like "mate", not "mata".
+    assert not text_has_moderation_stem(text)
+
+
+def test_selection_skips_moderation_sensitive_quotes():
+    blocked = {quote.id for quote in QUOTES if quote_is_moderation_sensitive(quote)}
+    assert blocked == _MODERATION_BLOCKED_IDS
+    selectable = [quote for quote in QUOTES if quote.id not in blocked]
+    assert len(selectable) >= QUOTE_REUSE_WINDOW_DAYS + 1
+
+    seneca = next(quote for quote in QUOTES if quote.id == "seneca-brevedad")
+    assert "vida" in seneca.source.lower()
+    assert seneca.id not in blocked
+
+    on = date(2026, 10, 13)
+    # The line that failed TTS that morning is not aired, even when history
+    # already recorded it for the same day.
+    assert select_daily_quote(on, []).id != "socrates-apologia-vida"
+    replay = select_daily_quote(
+        on,
+        [{"date": "2026-10-13", "id": "socrates-apologia-vida"}],
+    )
+    assert replay.id != "socrates-apologia-vida"
+    assert not quote_is_moderation_sensitive(replay)
+
+
+def test_same_day_history_of_a_blocked_quote_is_replaced(tmp_path):
+    path = tmp_path / "quote_history.jsonl"
+    path.write_text(
+        json.dumps({"date": "2026-10-13", "id": "socrates-apologia-vida"}, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    chosen = quote_for_briefing("20261013-090000", path=str(path))
+    assert not quote_is_moderation_sensitive(chosen)
+    stored = [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert stored == [{"date": "2026-10-13", "id": chosen.id}]
+
+
+def test_select_raises_when_every_quote_is_sensitive():
+    quotes = [DailyQuote("only", "La vida es sangre.", "Nadie", "fuente")]
+    with pytest.raises(ValueError):
+        select_daily_quote(date(2026, 10, 13), [], quotes=quotes)
 
 
 def test_pdf_template_closes_with_frase_del_dia_after_the_news():

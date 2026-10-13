@@ -6,7 +6,9 @@ JSONL file, same idea as ``workspace/briefing_history.jsonl``: pruned on
 write, cached in CI, and kept on the Docker volume via ``./workspace``.
 
 A quote used on date D stays ineligible through D+60 (it may return on
-D+61). The same calendar day always replays the quote already recorded.
+D+61). The same calendar day replays the quote already recorded, unless
+that line is moderation-sensitive: those stay in the catalog for
+attribution but are never aired, so a rerun picks another.
 """
 
 from __future__ import annotations
@@ -15,6 +17,8 @@ import fcntl
 import json
 import logging
 import os
+import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Iterable, Sequence
@@ -562,6 +566,67 @@ QUOTES: tuple[DailyQuote, ...] = (
 )
 
 
+# OpenRouter TTS answers HTTP 400 (content moderation) on some of these
+# lines — the 2026-10-13 briefing died on «Una vida sin examen no merece
+# ser vivida.» Match the start of a word, after stripping accents, so
+# "vivida" and "murió" are caught and "olvidar" / "matemática" are not.
+# Longest stem first: replacement (in the audio stage) depends on order.
+MODERATION_SENSITIVE_STEMS: tuple[str, ...] = (
+    "suicid",  # suicidio, suicida
+    "asesin",  # asesinato, asesino
+    "homicid",
+    "cadaver",
+    "genocid",
+    "masacr",
+    "tortur",
+    "sangr",  # sangre, sangriento
+    "muert",  # muerte, muerto
+    "morir",
+    "matar",
+    "mata",  # mata, mató, matan
+    "muer",  # muere, mueren
+    "muri",  # murió, murieron
+    "vivid",  # vivida
+    "vivir",
+    "vivi",  # vivió, vivía, vivimos
+    "vida",  # vida, vidas
+    "viv",  # vivo, vivas, viven
+)
+
+_LETTER_WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
+
+
+def fold_accents(text: str) -> str:
+    """Lowercase and strip combining marks so 'murió' matches 'murio'."""
+    decomposed = unicodedata.normalize("NFD", (text or "").lower())
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
+def word_moderation_stem(word: str) -> str | None:
+    """Stem from ``MODERATION_SENSITIVE_STEMS`` if `word` starts with one."""
+    folded = fold_accents(word)
+    if not folded.isalpha():
+        return None
+    for stem in MODERATION_SENSITIVE_STEMS:
+        if folded.startswith(stem):
+            return stem
+    return None
+
+
+def text_has_moderation_stem(text: str) -> bool:
+    """True when spoken text contains a moderation-sensitive word."""
+    return any(word_moderation_stem(match.group(0)) for match in _LETTER_WORD.finditer(text or ""))
+
+
+def quote_is_moderation_sensitive(quote: DailyQuote) -> bool:
+    """True when the spoken line or its author would trip TTS moderation.
+
+    The bibliographic ``source`` is never read aloud, so a title like
+    "De la brevedad de la vida" does not make the quote ineligible.
+    """
+    return text_has_moderation_stem(quote.text) or text_has_moderation_stem(quote.author)
+
+
 def is_quote_intro(text: str) -> bool:
     """True when `text` opens the spoken frase-del-día close."""
     raw = (text or "").strip().lower()
@@ -613,10 +678,16 @@ def select_daily_quote(
 ) -> DailyQuote:
     """Pick a quote for `on` that was not used in the previous `window_days`.
 
-    If this date already has a recorded quote that is still in the catalog,
-    return that one (a second run the same morning does not rotate). When
-    every quote was used inside the window, reuse the one aired longest ago.
+    If this date already has a recorded quote that is still in the catalog
+    and is not moderation-sensitive, return that one (a second run the same
+    morning does not rotate). When every selectable quote was used inside
+    the window, reuse the one aired longest ago.
+
+    Quotes whose spoken text contains a moderation-sensitive word (vida,
+    muerte, matar, sangre, …) stay in the catalog but are never returned.
+    A same-day history entry pointing at one of them is ignored.
     """
+    quotes = tuple(quote for quote in quotes if not quote_is_moderation_sensitive(quote))
     if not quotes:
         raise ValueError("quote catalog is empty")
 

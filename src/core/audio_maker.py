@@ -8,7 +8,7 @@ import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from src.core.daily_quote import is_quote_intro
+from src.core.daily_quote import is_quote_intro, word_moderation_stem
 
 logger = logging.getLogger("news_briefing")
 
@@ -36,6 +36,135 @@ def _is_rate_limit(err: str) -> bool:
 
 class QuotaExhaustedError(Exception):
     """Raised when a provider's daily quota or spending cap is hit."""
+
+
+# HTTP statuses that mean "this text was refused", not auth, quota, or rate limit.
+# OpenRouter reports content moderation as 400.
+_CONTENT_REJECTION_STATUSES = frozenset({400, 422, 451})
+
+_MODERATION_MARKERS = (
+    "moderation",
+    "content policy",
+    "content_policy",
+    "content-policy",
+    "content filter",
+    "content_filter",
+    "content-filter",
+    "safety filter",
+    "safety system",
+    "flagged",
+    "prohibited",
+    "policy violation",
+    "responsibleai",
+)
+
+# Spoken stand-ins for the retry after a moderation block. Keys are
+# MODERATION_SENSITIVE_STEMS; the audio stage uses these only on the second try.
+_STEM_REPLACEMENTS = {
+    "suicid": "angustia",
+    "asesin": "ataque",
+    "homicid": "crimen",
+    "cadaver": "cuerpo",
+    "genocid": "tragedia",
+    "masacr": "tragedia",
+    "tortur": "dolor",
+    "sangr": "herida",
+    "muert": "final",
+    "morir": "partir",
+    "matar": "dañar",
+    "mata": "daña",
+    "muer": "parte",
+    "muri": "perdió",
+    "vivid": "plena",
+    "vivir": "seguir",
+    "vivi": "siguió",
+    "vida": "existencia",
+    "viv": "seguir",
+}
+
+_LETTER_WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
+
+
+class ContentRejectedError(RuntimeError):
+    """The provider refused this text (content moderation or HTTP 400)."""
+
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _is_content_rejection(message: str, status_code: int | None = None) -> bool:
+    """True for moderation blocks and 400-class refusals of this text.
+
+    Auth (401/403 without a moderation marker), quota (402), not-found (404),
+    and rate limit (429) stay on their existing paths. Other failures,
+    including 5xx, are not content rejections.
+    """
+    text = (message or "").lower()
+    if status_code is None:
+        match = re.search(r"error code:\s*(\d{3})", text)
+        if match:
+            status_code = int(match.group(1))
+    moderated = any(marker in text for marker in _MODERATION_MARKERS)
+    if status_code in (401, 402, 404, 429):
+        return False
+    if status_code == 403:
+        return moderated
+    if moderated:
+        return True
+    return status_code in _CONTENT_REJECTION_STATUSES
+
+
+def _status_code_of(exc: BaseException) -> int | None:
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status
+    return None
+
+
+def _apply_case(source: str, replacement: str) -> str:
+    if source.isupper():
+        return replacement.upper()
+    if source[:1].isupper():
+        return replacement[:1].upper() + replacement[1:]
+    return replacement
+
+
+def sanitize_tts_text(text: str) -> str:
+    """Lightly rewrite moderation-sensitive words so a retry can still be spoken.
+
+    Unrelated words are left as they are ("olvidar", "matemática"). If nothing
+    matches, the original text is returned and the caller retries it unchanged.
+    """
+    if not text:
+        return text
+
+    def _sub(match: re.Match) -> str:
+        word = match.group(0)
+        stem = word_moderation_stem(word)
+        if not stem:
+            return word
+        return _apply_case(word, _STEM_REPLACEMENTS.get(stem, "eso"))
+
+    return _LETTER_WORD.sub(_sub, text)
+
+
+def _quote_section_indexes(chunks: list[str]) -> set[int]:
+    """Intro line plus the spoken quote, when the script has a frase del día.
+
+    The quote body is the following chunk when that chunk is its own
+    guillemet line. When the intro and the quote share a chunk, only that
+    chunk is marked — dropping it already drops both.
+    """
+    indexes: set[int] = set()
+    for i, chunk in enumerate(chunks):
+        if not is_quote_intro(chunk):
+            continue
+        indexes.add(i)
+        nxt = i + 1
+        if nxt < len(chunks) and (chunks[nxt] or "").lstrip().startswith("«"):
+            indexes.add(nxt)
+    return indexes
 
 
 # ---------------------------------------------------------------------------
@@ -224,12 +353,19 @@ class OpenRouterTTSProvider(TTSProvider):
                 if _is_quota_exhausted(err):
                     raise QuotaExhaustedError(
                         f"OpenRouter TTS quota/spending cap exhausted: {err[:120]}"
-                    )
+                    ) from e
                 if attempt == 0 and _is_rate_limit(err):
                     logger.warning(f"OpenRouter TTS rate limit, retrying in {_RETRY_BASE_DELAY}s: {err[:80]}")
                     time.sleep(_RETRY_BASE_DELAY)
                     continue
-                raise RuntimeError(f"OpenRouter TTS failed: {err[:120]}")
+                status = _status_code_of(e)
+                if _is_content_rejection(err, status):
+                    # One sanitized retry lives in AudioMaker, not here.
+                    raise ContentRejectedError(
+                        f"OpenRouter TTS rejected text: {err[:200]}",
+                        status_code=status,
+                    ) from e
+                raise RuntimeError(f"OpenRouter TTS failed: {err[:120]}") from e
 
         raise RuntimeError("OpenRouter TTS: exhausted retries")
 
@@ -332,10 +468,15 @@ class ElevenLabsTTSProvider(TTSProvider):
                 # (checked before the generic 401/403 auth branch) so the
                 # AudioMaker can fall back to another TTS provider.
                 if e.code == 402 or "quota" in body.lower():
-                    raise QuotaExhaustedError(f"ElevenLabs quota exhausted: {body[:160]}")
+                    raise QuotaExhaustedError(f"ElevenLabs quota exhausted: {body[:160]}") from e
+                if _is_content_rejection(body, e.code):
+                    raise ContentRejectedError(
+                        f"ElevenLabs TTS rejected text ({e.code}): {body[:160]}",
+                        status_code=e.code,
+                    ) from e
                 if e.code in (401, 403):
-                    raise RuntimeError(f"ElevenLabs auth error ({e.code}): {body[:160]}")
-                raise RuntimeError(f"ElevenLabs TTS failed ({e.code}): {body[:160]}")
+                    raise RuntimeError(f"ElevenLabs auth error ({e.code}): {body[:160]}") from e
+                raise RuntimeError(f"ElevenLabs TTS failed ({e.code}): {body[:160]}") from e
             except Exception as e:
                 if attempt == 0:
                     time.sleep(_RETRY_BASE_DELAY)
@@ -372,9 +513,13 @@ class AudioMaker:
     Orchestrates TTS generation using OpenRouter as the only provider
     (model/voice configured via config.yaml; default Gemini Flash TTS).
 
-    On QuotaExhaustedError or unrecoverable failure, the briefing run
-    aborts the audio stage but the rest of the pipeline (PDF + email)
-    still completes.
+    A chunk rejected by content moderation (HTTP 400) is retried once.
+    News chunks get a light sanitizing pass when they contain a sensitive
+    word. If the provider still refuses the chunk, it is left out and the
+    rest of the briefing is synthesized. A blocked frase del día is not
+    reworded: the quote and its intro line are both omitted. Quota
+    exhaustion and any other failure still abort the audio stage; PDF and
+    email continue either way.
     """
 
     def __init__(
@@ -446,20 +591,49 @@ class AudioMaker:
         )
 
         results: dict[int, bytes] = {}
+        skipped: set[int] = set()
+        # The frase del día is retried as written. A reworded quote would
+        # air as a different line, so a second block drops the quote and
+        # its intro instead of speaking a paraphrase.
+        quote_indexes = _quote_section_indexes(chunks)
         with ThreadPoolExecutor(max_workers=min(len(chunks), _MAX_WORKERS)) as pool:
-            futures = {pool.submit(self._synthesize, chunk): i for i, chunk in enumerate(chunks)}
+            futures = {
+                pool.submit(self._synthesize, chunk, i not in quote_indexes): i
+                for i, chunk in enumerate(chunks)
+            }
             for future in as_completed(futures):
                 i = futures[future]
-                wav = future.result()
+                try:
+                    wav = future.result()
+                except ContentRejectedError as err:
+                    preview = " ".join(chunks[i].split())[:100]
+                    logger.warning(
+                        f"Chunk {i + 1}/{len(chunks)} blocked by TTS moderation after one retry; "
+                        f"skipping. {preview} | {str(err)[:160]}"
+                    )
+                    skipped.add(i)
+                    continue
                 if wav is None:
                     logger.error(f"Chunk {i + 1} failed, aborting.")
                     return None
                 logger.info(f"  Chunk {i + 1}/{len(chunks)} done.")
                 results[i] = wav
 
+        omit = set(skipped)
+        if omit & quote_indexes:
+            logger.warning(
+                "Omitting the frase del día (intro and quote) because TTS moderation blocked it."
+            )
+            omit |= quote_indexes
+        keep = [i for i in range(len(chunks)) if i not in omit]
+        if not keep or any(i not in results for i in keep):
+            logger.error("No speakable TTS chunks left after moderation skips; aborting audio.")
+            return None
+        kept_chunks = [chunks[i] for i in keep]
+
         tmp_wavs: list[str] = []
         try:
-            for i in range(len(chunks)):
+            for i in keep:
                 tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
                 tmp.write(results[i])
                 tmp.close()
@@ -469,7 +643,7 @@ class AudioMaker:
                 import shutil
                 shutil.copy(tmp_wavs[0], output_path)
             else:
-                self._concat_wavs(tmp_wavs, output_path, chunk_texts=chunks)
+                self._concat_wavs(tmp_wavs, output_path, chunk_texts=kept_chunks)
 
         finally:
             for p in tmp_wavs:
@@ -497,7 +671,31 @@ class AudioMaker:
             logger.error(f"MP3 conversion failed (keeping WAV): {e}")
             return output_path
 
-    def _synthesize(self, text: str) -> bytes | None:
+    def _synthesize(self, text: str, sanitize: bool = True) -> bytes | None:
+        """Synthesize one chunk. Moderation blocks get one retry.
+
+        When ``sanitize`` is set, the retry softens moderation-sensitive
+        words. The frase del día passes ``sanitize=False`` so a blocked
+        quote is omitted rather than reworded. ``ContentRejectedError``
+        propagates when the retry is also refused. Any other failure
+        returns None and aborts the briefing.
+        """
+        try:
+            return self._synthesize_once(text)
+        except ContentRejectedError as err:
+            retry_text = sanitize_tts_text(text) if sanitize else text
+            if retry_text != text:
+                logger.warning(
+                    "TTS rejected a chunk (moderation/4xx); retrying once with sanitized text. "
+                    f"{str(err)[:180]}"
+                )
+            else:
+                logger.warning(
+                    f"TTS rejected a chunk (moderation/4xx); retrying once. {str(err)[:180]}"
+                )
+            return self._synthesize_once(retry_text)
+
+    def _synthesize_once(self, text: str) -> bytes | None:
         """Try each active provider in order. On QuotaExhaustedError, remove and try next."""
         while True:
             with self._providers_lock:
@@ -518,7 +716,11 @@ class AudioMaker:
                         if self._providers:
                             logger.info(f"Switching to {self._providers[0].name} for remaining chunks.")
                 # retry loop with next provider
+            except ContentRejectedError:
+                raise
             except Exception as e:
+                if _is_content_rejection(str(e), _status_code_of(e)):
+                    raise ContentRejectedError(str(e), status_code=_status_code_of(e)) from e
                 logger.error(f"{provider.name} TTS error: {e}")
                 return None
 
