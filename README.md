@@ -82,6 +82,8 @@ OpenRouter) sólo necesita `OPENROUTER_API_KEY` + las tres de Gmail.
 | `ELEVENLABS_API_KEY` | Sólo si `TTS_BACKEND=elevenlabs` | API key de ElevenLabs | https://elevenlabs.io → Profile → API key |
 | `PAGES_PAT` | No | Publicar a GitHub Pages (hoy deshabilitado) | GitHub → Fine-grained PAT |
 | `LANGCHAIN_TRACING_V2` | No | Dejar en `false` | — |
+| `TYPESAFE_API_KEY` | No | Decisiones cerradas con Jev (sección, género, deal/lifestyle, duplicados ambiguos, elegibilidad de la frase). Si falta o Jev falla, el briefing sigue igual | https://typesafe.ai |
+| `JEV_MODEL` | No | Default `jev-1.13.0` (pin). `jev-latest` es el alias, hoy apunta a esa versión | — |
 
 > **Nunca** commitees el `.env` (está en `.gitignore`). En Docker las claves se
 > inyectan en runtime vía `env_file`, no se hornean en la imagen.
@@ -95,6 +97,32 @@ OpenRouter) sólo necesita `OPENROUTER_API_KEY` + las tres de Gmail.
   OpenRouter.
 - **Voz con ElevenLabs:** `TTS_BACKEND=elevenlabs` + `ELEVENLABS_API_KEY`
   (la voz se configura en `config.yaml > tts.elevenlabs`).
+- **Filtro Jev (opcional):** `TYPESAFE_API_KEY` en el mismo `.env`. Jev
+  (`jev-1.13.0`, o `JEV_MODEL=jev-latest`) clasifica cada historia en una
+  sección, marca deals y ruido de lifestyle, y confirma duplicados
+  cross-section sólo cuando el coseno queda en una banda ambigua. La frase
+  del día le pregunta si el texto se puede leer en voz alta; las fechas y
+  la ventana de 60 días siguen en código. Redacción, guión y TTS no pasan
+  por Jev. Sin la clave, o si la llamada falla, queda el camino actual
+  (LLM + señales deterministas). Cada llamada loguea `model` y tokens
+  (`[jev] model=… input_tokens=… output_tokens=…`).
+
+### Clave de Jev en el NAS (el servidor)
+
+El contenedor lee `.env` por `env_file` (no se hornea en la imagen). En el
+NAS, en el checkout del repo:
+
+```bash
+# .env  — una línea, sin comillas raras ni espacios en la clave
+TYPESAFE_API_KEY=ts_...
+# opcional; si no está, el código manda jev-1.13.0
+# JEV_MODEL=jev-1.13.0
+```
+
+Después `./scripts/deploy_nas.sh` (o `docker compose up -d --build`). No hace
+falta tocar `docker-compose.yml`. Para comprobar que entró, en un briefing
+tienen que aparecer líneas `[jev] model=jev-1.13.0 …` en `docker compose logs`.
+Si la variable no está, esas líneas no aparecen y el filtro es el de siempre.
 
 ## Autohospedaje con Docker (recomendado para NAS)
 
@@ -147,6 +175,8 @@ Pasos (una sola vez, desde tu cuenta de Cursor):
 
 1. Cargá las claves en **Secrets** (tipo *Runtime Secret*): `AWS_BEARER_TOKEN_BEDROCK`,
    `OPENROUTER_API_KEY`, `GMAIL_SENDER`, `GMAIL_APP_PASSWORD`, `GMAIL_RECIPIENT`.
+   Opcional: `TYPESAFE_API_KEY` para el filtro Jev. Sin ese secret el briefing
+   corre igual, con el filtro actual.
    (Los no-secretos `LLM_BACKEND`/`BEDROCK_REGION`/`TTS_BACKEND` ya los fija el
    script runner, no hace falta cargarlos.)
 2. Entrá a `cursor.com/automations` → **New automation**.
@@ -297,7 +327,10 @@ Dentro de una misma corrida, el clustering es por categoría, así que el mismo
 hecho puede entrar como dos clusters (por ejemplo Mundo y Ciberseguridad).
 Después de la selección, `enforce_selection` compara los `topic_summary` con
 el mismo coseno y se queda con una sola copia, en la sección más específica
-(`project.cross_section_priority` en `config.yaml`). Si eso deja una sección
+(`project.cross_section_priority` en `config.yaml`). El coseno decide los
+pares claros (por encima del umbral, o bien por debajo). Si hay
+`TYPESAFE_API_KEY`, Jev confirma sólo la banda ambigua justo debajo del
+umbral; un fallo de Jev deja la decisión en el coseno. Si eso deja una sección
 por debajo del mínimo, se rellena con el siguiente cluster que no es el mismo
 hecho; si no hay otro, la sección queda corta.
 

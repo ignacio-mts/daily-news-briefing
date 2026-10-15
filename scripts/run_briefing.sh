@@ -14,6 +14,7 @@
 #   AWS_BEARER_TOKEN_BEDROCK   (text stages -> Amazon Bedrock / Nova)
 #   OPENROUTER_API_KEY         (TTS voice -> OpenRouter / Gemini Aoede)
 #   GMAIL_SENDER, GMAIL_APP_PASSWORD, GMAIL_RECIPIENT   (email delivery)
+# Optional: TYPESAFE_API_KEY (Jev filter). Missing key keeps the current path.
 #
 set -euo pipefail
 

@@ -5,14 +5,17 @@ Prompts alone failed (harvest 20260910-063016: 44 stories, all
 of truth:
 
   1. Deduplicate by ``cluster_id`` (keep the first / highest-ranked).
-  2. Relabel from the harvest feed category when articles are available, so a
-     technology / science / world cluster is not left tagged ``argentina``
-     just because the reader is Argentine.
+  2. Relabel from a confident Jev section choice when one is stored on the
+     cluster; otherwise from the harvest feed category when articles are
+     available, so a technology / science / world cluster is not left tagged
+     ``argentina`` just because the reader is Argentine.
   3. Cross-section near-duplicate resolution (when topic-summary embeddings
      are provided). Clustering is per category, so the same event harvested
      from a world feed and a cyber feed becomes two cluster ids. Cosine
      similarity — the same helper as ``briefing_history.jsonl`` dedup — drops
-     the extra copy. The surviving copy is the more specific section in
+     the extra copy. Pairs in a narrow band under the threshold can be
+     confirmed by Jev; pairs outside that band are decided by the cosine
+     comparison alone. The surviving copy is the more specific section in
      ``cross_section_priority`` (ciberseguridad beats world_news for an
      incident, science beats technology for a paper, technology beats world
      for a product). Every near-duplicate cluster is blocked so fill cannot
@@ -63,7 +66,6 @@ import numpy as np
 from src.core.history import (
     DEFAULT_SIMILARITY_THRESHOLD,
     EMBEDDING_MODEL_NAME,
-    best_cosine_matches,
     cosine_similarity_matrix,
     embed_texts,
 )
@@ -272,12 +274,17 @@ def enforce_selection(
     articles_by_id: Optional[Dict[int, Dict[str, Any]]] = None,
     signal_config: Optional[SignalConfig] = None,
     embeddings: Optional[Mapping[str, np.ndarray]] = None,
+    same_event_scores=None,
 ) -> List[SelectedStory]:
     """Relabel, collapse cross-section near-duplicates, cap, fill, trim.
 
     ``embeddings`` maps cluster id → topic-summary vector (same space as
     cross-day history dedup). When it is missing, cross-section dedupe is
     skipped so unit tests of the quota rules stay deterministic.
+
+    ``same_event_scores(anchor_id, candidate_ids)`` returns Jev probabilities
+    for pairs whose cosine sits in the ambiguous band. ``None`` keeps the
+    cosine-only rule.
     """
     clusters_by_id = {c.id: c for c in clusters}
 
@@ -292,6 +299,7 @@ def enforce_selection(
             articles_by_id=articles_by_id,
             signal_config=signal_config,
             embeddings=embeddings,
+            same_event_scores=same_event_scores,
         )
     unique = _cap_per_category(unique, limits)
     unique = _fill_category_mins(
@@ -322,17 +330,19 @@ def _relabel_from_harvest(
     clusters_by_id: Dict[str, NewsCluster],
     articles_by_id: Optional[Dict[int, Dict[str, Any]]],
 ) -> List[SelectedStory]:
-    if not articles_by_id:
-        return list(selected)
+    from src.core.jev_filter import section_override
+
     out: List[SelectedStory] = []
     for story in selected:
         cluster = clusters_by_id.get(story.cluster_id)
         if cluster is None:
             out.append(story)
             continue
-        native = infer_cluster_category(cluster, articles_by_id)
-        if native and native != story.category:
-            out.append(story.model_copy(update={"category": native}))
+        chosen = section_override(cluster)
+        if not chosen and articles_by_id:
+            chosen = infer_cluster_category(cluster, articles_by_id)
+        if chosen and chosen != story.category:
+            out.append(story.model_copy(update={"category": chosen}))
         else:
             out.append(story)
     return out
@@ -381,6 +391,7 @@ def _resolve_cross_section_duplicates(
     articles_by_id: Optional[Dict[int, Dict[str, Any]]],
     signal_config: Optional[SignalConfig],
     embeddings: Mapping[str, np.ndarray],
+    same_event_scores=None,
 ) -> Tuple[List[SelectedStory], set[str]]:
     """Keep one copy of each near-duplicate event, in the more specific section.
 
@@ -392,10 +403,24 @@ def _resolve_cross_section_duplicates(
     (or dropped) event is returned in the blocked set so min-fill cannot
     reintroduce it. Missing embeddings are kept: we only drop what we can
     prove is the same event.
+
+    Cosine at or above the threshold is a duplicate, and cosine below the
+    threshold minus ``DUPLICATE_AMBIGUOUS_BAND`` is not. ``same_event_scores``
+    is consulted only inside that band. Without it, the band collapses to
+    the threshold and the previous rule stands.
     """
+    from src.core.jev_filter import (
+        DUPLICATE_AMBIGUOUS_BAND,
+        duplicate_confirmed,
+        section_override,
+    )
+
     priority = limits.cross_section_priority or list(DEFAULT_CROSS_SECTION_PRIORITY)
     threshold = float(limits.cross_section_similarity_threshold)
+    band = DUPLICATE_AMBIGUOUS_BAND if same_event_scores is not None else 0.0
+    floor = threshold - band
     clusters_by_id = {c.id: c for c in clusters}
+    pair_scores: Dict[Tuple[str, str], float] = {}
 
     indexed_ids: List[str] = []
     rows: List[np.ndarray] = []
@@ -418,39 +443,84 @@ def _resolve_cross_section_duplicates(
         return [
             (indexed_ids[i], float(row[i]))
             for i in range(len(indexed_ids))
-            if float(row[i]) >= threshold
+            if float(row[i]) >= floor
         ]
 
-    def block_near(emb: Optional[np.ndarray], blocked: set[str]) -> None:
+    def _pair_key(left: str, right: str) -> Tuple[str, str]:
+        return (left, right) if left <= right else (right, left)
+
+    def _fetch_band(anchor_id: str, emb: np.ndarray) -> None:
+        if same_event_scores is None:
+            return
+        missing = [
+            cid
+            for cid, sim in similar_ids(emb)
+            if cid != anchor_id and sim < threshold and _pair_key(anchor_id, cid) not in pair_scores
+        ]
+        if not missing:
+            return
+        try:
+            got = same_event_scores(anchor_id, missing) or {}
+        except Exception as exc:
+            logger.warning("Jev same-event check failed (%s); cosine decision stands", exc)
+            got = {}
+        for cid in missing:
+            raw = got.get(cid) if isinstance(got, Mapping) else None
+            try:
+                pair_scores[_pair_key(anchor_id, cid)] = float(raw) if raw is not None else -1.0
+            except (TypeError, ValueError):
+                pair_scores[_pair_key(anchor_id, cid)] = -1.0
+
+    def _confirmed(anchor_id: str, other_id: str, sim: float, emb: np.ndarray) -> bool:
+        noul = None
+        if (
+            same_event_scores is not None
+            and anchor_id != other_id
+            and floor <= sim < threshold
+        ):
+            key = _pair_key(anchor_id, other_id)
+            if key not in pair_scores:
+                _fetch_band(anchor_id, emb)
+            raw = pair_scores.get(key)
+            if raw is not None and raw >= 0:
+                noul = raw
+        return duplicate_confirmed(sim, threshold, noul)
+
+    def block_near(anchor_id: str, emb: Optional[np.ndarray], blocked: set[str]) -> None:
         if emb is None:
             return
-        for cid, _sim in similar_ids(np.asarray(emb, dtype=np.float32)):
-            blocked.add(cid)
+        for cid, sim in similar_ids(np.asarray(emb, dtype=np.float32)):
+            if _confirmed(anchor_id, cid, sim, np.asarray(emb, dtype=np.float32)):
+                blocked.add(cid)
 
     blocked: set[str] = set()
     kept_counts: Counter[str] = Counter()
-    kept_vectors: List[np.ndarray] = []
+    kept_items: List[Tuple[str, np.ndarray]] = []
     decisions: Dict[int, Optional[SelectedStory]] = {}
     order = sorted(
         range(len(selected)),
         key=lambda i: (_specificity_rank(selected[i].category, priority), i),
     )
 
-    def near_kept(emb: Optional[np.ndarray]) -> bool:
-        if emb is None or not kept_vectors:
+    def near_kept(story_id: str, emb: Optional[np.ndarray]) -> bool:
+        if emb is None or not kept_items:
             return False
-        sims, _idxs = best_cosine_matches(
-            np.asarray(emb, dtype=np.float32), np.vstack(kept_vectors)
-        )
-        return float(sims[0]) >= threshold
+        mat = np.vstack([vec for _, vec in kept_items])
+        sims = cosine_similarity_matrix(np.asarray(emb, dtype=np.float32), mat)
+        row = np.asarray(sims[0]).reshape(-1)
+        vector = np.asarray(emb, dtype=np.float32)
+        for i, sim in enumerate(row):
+            if _confirmed(story_id, kept_items[i][0], float(sim), vector):
+                return True
+        return False
 
     for index in order:
         story = selected[index]
         story_emb = embeddings.get(story.cluster_id)
-        if story.cluster_id in blocked or near_kept(story_emb):
+        if story.cluster_id in blocked or near_kept(story.cluster_id, story_emb):
             decisions[index] = None
             blocked.add(story.cluster_id)
-            block_near(story_emb, blocked)
+            block_near(story.cluster_id, story_emb, blocked)
             _emit_dedupe(
                 f"Cross-section dedupe: dropped {story.cluster_id} "
                 f"({story.category}) — same event already kept"
@@ -463,10 +533,12 @@ def _resolve_cross_section_duplicates(
             for cid, sim in similar_ids(np.asarray(story_emb, dtype=np.float32)):
                 if cid == story.cluster_id or cid in blocked:
                     continue
+                if not _confirmed(story.cluster_id, cid, sim, np.asarray(story_emb, dtype=np.float32)):
+                    continue
                 cluster = clusters_by_id.get(cid)
                 if cluster is None:
                     continue
-                cat = infer_cluster_category(cluster, articles_by_id)
+                cat = section_override(cluster) or infer_cluster_category(cluster, articles_by_id)
                 if not cat:
                     continue
                 cat_rank = _specificity_rank(cat, priority)
@@ -505,7 +577,7 @@ def _resolve_cross_section_duplicates(
         if replacement.cluster_id in blocked:
             decisions[index] = None
             blocked.add(story.cluster_id)
-            block_near(story_emb, blocked)
+            block_near(story.cluster_id, story_emb, blocked)
             continue
 
         decisions[index] = replacement
@@ -514,9 +586,10 @@ def _resolve_cross_section_duplicates(
         blocked.add(replacement.cluster_id)
         rep_emb = embeddings.get(replacement.cluster_id)
         anchor = rep_emb if rep_emb is not None else story_emb
+        anchor_id = replacement.cluster_id if rep_emb is not None else story.cluster_id
         if anchor is not None:
-            kept_vectors.append(np.asarray(anchor, dtype=np.float32).reshape(-1))
-        block_near(anchor, blocked)
+            kept_items.append((anchor_id, np.asarray(anchor, dtype=np.float32).reshape(-1)))
+        block_near(anchor_id, anchor, blocked)
         if replacement.cluster_id != story.cluster_id:
             _emit_dedupe(
                 f"Cross-section dedupe: moved {story.cluster_id} ({story.category}) "

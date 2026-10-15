@@ -13,6 +13,9 @@
 #   AWS_BEARER_TOKEN_BEDROCK, OPENROUTER_API_KEY,
 #   GMAIL_SENDER, GMAIL_APP_PASSWORD, GMAIL_RECIPIENT
 # (LLM_BACKEND / BEDROCK_REGION / TTS_BACKEND already default correctly.)
+# Optional: TYPESAFE_API_KEY — Jev closed-ended filter (section, deal/lifestyle
+# reject, ambiguous duplicates, quote eligibility). Omit it and the briefing
+# keeps the current path. JEV_MODEL defaults to jev-1.13.0.
 #
 set -euo pipefail
 cd "$(dirname "$0")/.."

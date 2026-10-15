@@ -74,5 +74,7 @@ jobs:
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           GMAIL_RECIPIENT: ${{ secrets.GMAIL_RECIPIENT }}
           PAGES_PAT: ${{ secrets.PAGES_PAT }}
+          # Optional. Empty secret → deterministic/LLM filter, no live Jev call.
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           LANGCHAIN_TRACING_V2: false
         run: uv run python getnews.py

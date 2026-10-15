@@ -59,13 +59,19 @@ class NewsCluster(BaseModel):
     # Defaults keep clusters.json files written before this field loadable.
     genre: str = Field(default=GENRE_OTHER, description=_GENRE_FIELD_DESCRIPTION)
     genre_confidence: float = Field(default=0.0, ge=0.0, le=1.0, description=_GENRE_CONFIDENCE_DESCRIPTION)
+    # Jev closed-ended decisions. Empty defaults keep older clusters.json files loadable.
+    section_hint: str = Field(default="", description="Section chosen by Jev when confidence clears the reversible bar")
+    section_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    jev_reject: str = Field(default="", description="Reject class when Jev's destructive bar fired")
+    jev_reject_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    jev_model: str = Field(default="", description="Versioned Jev model that classified this cluster; empty means not classified")
 
     @field_validator("genre", mode="before")
     @classmethod
     def _norm_genre(cls, v: Any) -> str:
         return normalize_genre(v)
 
-    @field_validator("genre_confidence", mode="before")
+    @field_validator("genre_confidence", "section_confidence", "jev_reject_score", mode="before")
     @classmethod
     def _norm_conf(cls, v: Any) -> float:
         return normalize_confidence(v)
@@ -195,6 +201,7 @@ def iter_selection_cluster_lines(
     noise/deal hits, `genre=…` for a negative genre that was not dropped). If
     `drop_stats` is given it receives per-reject-class drop counts.
     """
+    from src.core.jev_filter import DESTRUCTIVE_NOUL
     from src.core.story_signals import (
         REJECT_DEAL,
         SignalConfig,
@@ -230,6 +237,13 @@ def iter_selection_cluster_lines(
             )
 
     for c in clusters:
+        if drop_advertorials and c.jev_reject and c.jev_reject_score >= DESTRUCTIVE_NOUL:
+            _record_drop(
+                c,
+                c.jev_reject,
+                f"jev {c.jev_reject} {c.jev_reject_score:.2f}",
+            )
+            continue
         if by_id:
             sig = cluster_signals(
                 c.article_ids,
@@ -499,7 +513,8 @@ class LLMClusterMaker:
         if console:
             console.rule("[bold green]LLM Clustering Complete[/bold green]")
             console.print(f"  🎉 Total clusters found: [bold green]{len(all_clusters)}[/bold green]")
-            
+
+        self._annotate_with_jev(all_clusters, articles)
         return all_clusters
 
     def _cluster_articles_local_embeddings(self, articles: List[Dict[str, Any]], console: Optional["RichConsole"] = None) -> List[NewsCluster]:
@@ -700,8 +715,21 @@ class LLMClusterMaker:
         if console:
             console.rule("[bold green]Local Embedding Clustering Complete[/bold green]")
             console.print(f"  🎉 Total structural clusters found: [bold green]{len(all_clusters)}[/bold green]")
-            
+
+        self._annotate_with_jev(all_clusters, articles)
         return all_clusters
+
+    def _annotate_with_jev(self, clusters: List[NewsCluster], articles: List[Dict[str, Any]]) -> None:
+        """Classify section / genre / deal / lifestyle when a Jev key is set.
+
+        Missing key or a failed call leaves the naming-model genre in place.
+        """
+        from src.core.jev_filter import annotate_clusters
+
+        articles_by_id = {
+            a["temp_id"]: a for a in articles if a.get("temp_id") is not None
+        }
+        annotate_clusters(clusters, articles_by_id)
 
     def select_top_stories(
         self,
@@ -724,6 +752,11 @@ class LLMClusterMaker:
         annotated with outlet count and optional Flags so the model can prefer
         corroborated stories and skip near-duplicate or low-consequence events.
 
+        When ``TYPESAFE_API_KEY`` is set, Jev classifies section, genre, and
+        deal/lifestyle in one call per story before this prompt, and confirms
+        cross-section duplicates only in the cosine band under the threshold.
+        A missing key or a failed call leaves this path unchanged.
+
         After the LLM returns, ``enforce_selection`` hard-caps per category,
         collapses near-duplicate events into the most specific section
         (topic-summary embeddings, same cosine threshold as cross-day dedup),
@@ -735,6 +768,51 @@ class LLMClusterMaker:
         """
         if not clusters:
             return []
+
+        from src.core.jev_filter import annotate_clusters, ask_same_events, open_jev_session
+
+        session = open_jev_session()
+        try:
+            return self._select_top_stories_with_jev(
+                clusters,
+                interests_map=interests_map,
+                articles_by_id=articles_by_id,
+                signal_config=signal_config,
+                drop_advertorials=drop_advertorials,
+                console=console,
+                limits=limits,
+                session=session,
+                annotate_clusters=annotate_clusters,
+                ask_same_events=ask_same_events,
+            )
+        finally:
+            if session is not None:
+                session.close()
+
+    def _select_top_stories_with_jev(
+        self,
+        clusters,
+        *,
+        interests_map,
+        articles_by_id,
+        signal_config,
+        drop_advertorials,
+        console,
+        limits,
+        session,
+        annotate_clusters,
+        ask_same_events,
+    ) -> List[SelectedStory]:
+        if session is not None:
+            try:
+                annotate_clusters(
+                    clusters,
+                    articles_by_id or {},
+                    session=session,
+                    categories=interests_map or None,
+                )
+            except Exception as exc:
+                logger.warning("Jev annotation failed (%s); keeping the existing filter", exc)
 
         drop_stats: Dict[str, int] = {}
         clusters_input, dropped = iter_selection_cluster_lines(
@@ -783,6 +861,17 @@ class LLMClusterMaker:
             if model_name
             else {}
         )
+        same_event_scores = None
+        if session is not None:
+            by_id = {c.id: c for c in clusters}
+
+            def same_event_scores(anchor_id, candidate_ids, _by_id=by_id, _session=session):
+                anchor = _by_id.get(anchor_id)
+                if anchor is None:
+                    return {}
+                cands = [_by_id[cid] for cid in candidate_ids if cid in _by_id]
+                return ask_same_events(_session, anchor, cands, articles_by_id or {})
+
         invoke_input = {
             "categories_list": list(interests_map.keys()),
             "category_order": ", ".join(effective.category_order or list(interests_map.keys())),
@@ -812,6 +901,7 @@ class LLMClusterMaker:
                 articles_by_id=articles_by_id,
                 signal_config=signal_config,
                 embeddings=story_embeddings,
+                same_event_scores=same_event_scores,
             )
             hist = {}
             for s in selected:
@@ -836,6 +926,7 @@ class LLMClusterMaker:
                 articles_by_id=articles_by_id,
                 signal_config=signal_config,
                 embeddings=story_embeddings,
+                same_event_scores=same_event_scores,
             )
 
     def get_articles_for_cluster(self, cluster: NewsCluster, all_articles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

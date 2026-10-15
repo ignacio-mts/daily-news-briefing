@@ -21,7 +21,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 from zoneinfo import ZoneInfo
 
 logger = logging.getLogger("news_briefing")
@@ -833,6 +833,7 @@ def select_daily_quote(
     history: Sequence[dict],
     quotes: Sequence[DailyQuote] = QUOTES,
     window_days: int = QUOTE_REUSE_WINDOW_DAYS,
+    blocked: Callable[[DailyQuote], bool] | None = None,
 ) -> DailyQuote:
     """Pick a quote for `on` that was not used in the previous `window_days`.
 
@@ -844,16 +845,32 @@ def select_daily_quote(
     Quotes whose spoken text contains a moderation-sensitive word (vida,
     muerte, matar, sangre, …) stay in the catalog but are never returned.
     A same-day history entry pointing at one of them is ignored.
+
+    ``blocked`` is an optional extra eligibility check (Jev moderation). It
+    is consulted only for a quote the date rules would otherwise air, and a
+    ``True`` result skips that quote. Dates and the reuse window stay here.
     """
-    quotes = tuple(quote for quote in quotes if not quote_is_moderation_sensitive(quote))
-    if not quotes:
+    speakable = tuple(quote for quote in quotes if not quote_is_moderation_sensitive(quote))
+    if not speakable:
         raise ValueError("quote catalog is empty")
 
-    known = _by_id(quotes)
+    decisions: dict[str, bool] = {}
+
+    def _is_blocked(quote: DailyQuote) -> bool:
+        if blocked is None:
+            return False
+        if quote.id not in decisions:
+            decisions[quote.id] = bool(blocked(quote))
+        return decisions[quote.id]
+
+    known = _by_id(speakable)
     on_key = on.isoformat()
     for entry in reversed(list(history)):
         if entry.get("date") == on_key and entry.get("id") in known:
-            return known[entry["id"]]
+            chosen = known[entry["id"]]
+            if not _is_blocked(chosen):
+                return chosen
+            break
 
     cutoff = on - timedelta(days=window_days)
     used: set[str] = set()
@@ -869,14 +886,20 @@ def select_daily_quote(
         if previous is None or quoted_on > previous:
             last_used[quote_id] = quoted_on
 
-    available = [quote for quote in quotes if quote.id not in used]
-    if available:
-        return available[0]
+    for quote in speakable:
+        if quote.id in used or _is_blocked(quote):
+            continue
+        return quote
+
+    pool = tuple(quote for quote in speakable if not _is_blocked(quote))
+    if not pool:
+        logger.warning("Jev blocked every speakable quote; using the stem-safe catalog")
+        pool = speakable
 
     def _oldest(quote: DailyQuote) -> tuple[date, int]:
-        return (last_used.get(quote.id, date.min), quotes.index(quote))
+        return (last_used.get(quote.id, date.min), speakable.index(quote))
 
-    return min(quotes, key=_oldest)
+    return min(pool, key=_oldest)
 
 
 def _prune(history: Iterable[dict], on: date, window_days: int) -> list[dict]:
@@ -928,26 +951,38 @@ def quote_for_briefing(
     if directory:
         os.makedirs(directory, exist_ok=True)
 
-    with open(path, "a+", encoding="utf-8") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        try:
-            handle.seek(0)
-            history = _read_history_lines(handle.read())
-            chosen = select_daily_quote(
-                briefing_date, history, quotes=quotes, window_days=window_days
-            )
-            updated = _prune(
-                _upsert_today(history, briefing_date, chosen.id),
-                briefing_date,
-                window_days,
-            )
-            handle.seek(0)
-            handle.truncate()
-            for entry in updated:
-                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-            handle.flush()
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    from src.core.jev_filter import open_jev_session, quote_blocked_by_jev
+
+    session = open_jev_session()
+    blocked = (lambda quote: quote_blocked_by_jev(session, quote)) if session is not None else None
+    try:
+        with open(path, "a+", encoding="utf-8") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                handle.seek(0)
+                history = _read_history_lines(handle.read())
+                chosen = select_daily_quote(
+                    briefing_date,
+                    history,
+                    quotes=quotes,
+                    window_days=window_days,
+                    blocked=blocked,
+                )
+                updated = _prune(
+                    _upsert_today(history, briefing_date, chosen.id),
+                    briefing_date,
+                    window_days,
+                )
+                handle.seek(0)
+                handle.truncate()
+                for entry in updated:
+                    handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                handle.flush()
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        if session is not None:
+            session.close()
 
     logger.info("Frase del día: %s (%s)", chosen.id, chosen.author)
     return chosen

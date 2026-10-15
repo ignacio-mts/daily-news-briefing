@@ -31,6 +31,7 @@ dependencies = [
     "soundfile>=0.13.1",
     "langchain-aws>=1.7.3",
     "tzdata>=2025.3",
+    "typesafe-sdk>=0.7.5",
 ]
 
 [project.optional-dependencies]
