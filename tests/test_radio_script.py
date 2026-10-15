@@ -562,15 +562,16 @@ def test_assemble_places_frase_del_dia_after_news_and_before_signoff():
         daily_quote=quote,
     )
     paras = [p.strip() for p in script.split("\n\n") if p.strip()]
+    closing = "Y para terminar, una frase de René Descartes: «Pienso, luego existo.»"
     _assert_single_show_open(script, intro)
     assert script.count(_OUTRO) == 1
     assert paras[-1] == _OUTRO
-    assert paras[-3] == QUOTE_INTRO
-    assert paras[-2] == "«Pienso, luego existo.» René Descartes."
+    assert paras[-2] == closing
+    assert QUOTE_INTRO not in script
     assert "Discurso del método" not in script
-    assert paras.index("Según Infobae, el índice trepó.") < paras.index(QUOTE_INTRO)
-    assert paras.index("De acuerdo a Reuters, las partes firmaron.") < paras.index(QUOTE_INTRO)
-    assert paras.index(QUOTE_INTRO) < paras.index(_OUTRO)
+    assert paras.index("Según Infobae, el índice trepó.") < paras.index(closing)
+    assert paras.index("De acuerdo a Reuters, las partes firmaron.") < paras.index(closing)
+    assert paras.index(closing) < paras.index(_OUTRO)
 
 
 def test_write_script_replaces_invented_quote_with_catalog_line(monkeypatch):
@@ -607,9 +608,9 @@ def test_write_script_replaces_invented_quote_with_catalog_line(monkeypatch):
     intro = _build_intro_line("20260313-103500")
     _assert_single_show_open(script, intro)
     assert script.count(_OUTRO) == 1
-    assert script.count(QUOTE_INTRO) == 1
+    assert QUOTE_INTRO not in script
     assert "Cita inventada" not in script
-    assert "«Pienso, luego existo.» René Descartes." in script
+    assert "Y para terminar, una frase de René Descartes: «Pienso, luego existo.»" in script
     assert script.strip().endswith(_OUTRO)
 
 

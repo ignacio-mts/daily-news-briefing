@@ -1,7 +1,8 @@
 """TTS moderation: retry a rejected chunk once, then skip it.
 
 A 400 from OpenRouter used to abort the whole briefing. The frase del día
-is dropped together with its intro line; other failures still abort.
+is one chunk (lead-in plus quotation). A block retries a reworded lead-in,
+then drops that chunk; other failures still abort.
 """
 
 import io
@@ -20,7 +21,12 @@ from src.core.audio_maker import (
     _quote_section_indexes,
     sanitize_tts_text,
 )
-from src.core.daily_quote import QUOTE_INTRO, DailyQuote
+from src.core.daily_quote import (
+    QUOTE_INTRO,
+    QUOTES,
+    DailyQuote,
+    is_standalone_quote_lead_in,
+)
 from src.core.radio_script_writer import _OUTRO, assemble_radio_script
 
 
@@ -96,6 +102,7 @@ class _ApiError(Exception):
 
 def test_rejection_classifier_treats_moderation_400_as_skippable():
     assert _is_content_rejection("Error code: 400 - {'error': {'message': 'content moderation'}}")
+    assert _is_content_rejection("Error code: 400 - PROHIBITED_CONTENT", 400)
     assert _is_content_rejection("content moderation")
     assert _is_content_rejection("invalid voice", 400)
     assert _is_content_rejection("content moderation", 403)
@@ -117,7 +124,17 @@ def test_sanitize_softens_sensitive_words_only():
     assert sanitize_tts_text("Pienso, luego existo.") == "Pienso, luego existo."
 
 
-def test_quote_section_is_intro_plus_spoken_line():
+def test_quote_section_is_the_merged_chunk():
+    chunks = [
+        "Buenos días.",
+        "Y para terminar, una frase de René Descartes: «Pienso, luego existo.»",
+        _OUTRO,
+    ]
+    assert _quote_section_indexes(chunks) == {1}
+
+
+def test_quote_section_still_covers_a_split_intro_and_line():
+    # If a bare lead-in reaches indexing, dropping it still drops the quote.
     chunks = [
         "Buenos días.",
         QUOTE_INTRO,
@@ -140,6 +157,26 @@ def test_synthesize_retries_once_with_sanitized_text():
     assert provider.calls == [
         "Una vida sin examen no merece ser vivida.",
         "Una existencia sin examen no merece ser plena.",
+    ]
+
+
+def test_quote_retry_rewords_the_lead_in_and_keeps_the_quotation():
+    primary = (
+        "Y para terminar, una frase de Epicteto: "
+        "«Hay cosas que dependen de nosotros y otras que no.»"
+    )
+    provider = _Provider(
+        lambda text: (
+            ContentRejectedError("Error code: 400 - PROHIBITED_CONTENT", status_code=400)
+            if text.startswith("Y para terminar")
+            else WAV
+        )
+    )
+    wav = _maker(provider)._synthesize(primary, sanitize=False)
+    assert wav == WAV
+    assert provider.calls == [
+        primary,
+        "Les dejo una idea de Epicteto: «Hay cosas que dependen de nosotros y otras que no.»",
     ]
 
 
@@ -187,7 +224,8 @@ def test_blocked_quote_is_omitted_and_the_briefing_continues(tmp_path, monkeypat
     script = _script(STORY, SOCRATES)
     chunks = AudioMaker._split_into_chunks(script)
     assert any("Sócrates" in chunk for chunk in chunks)
-    assert QUOTE_INTRO in chunks
+    assert all(not is_standalone_quote_lead_in(chunk) for chunk in chunks)
+    assert sum("Sócrates" in chunk for chunk in chunks) == 1
 
     result = _maker(provider).generate_audio(script, str(tmp_path / "briefing.wav"))
 
@@ -197,15 +235,46 @@ def test_blocked_quote_is_omitted_and_the_briefing_continues(tmp_path, monkeypat
     assert "Sócrates" not in spoken
     assert "Buenos días" in spoken
     assert _OUTRO in spoken
-    assert len(captured["texts"]) == len(chunks) - 2
-    # The quote is retried as written, not paraphrased into a different line.
-    assert [call for call in provider.calls if "Sócrates" in call] == [
-        "«Una vida sin examen no merece ser vivida.» Sócrates.",
-        "«Una vida sin examen no merece ser vivida.» Sócrates.",
+    assert len(captured["texts"]) == len(chunks) - 1
+    quotation = "«Una vida sin examen no merece ser vivida.»"
+    socrates_calls = [call for call in provider.calls if "Sócrates" in call]
+    assert socrates_calls == [
+        f"Y para terminar, una frase de Sócrates: {quotation}",
+        f"Les dejo una idea de Sócrates: {quotation}",
     ]
     assert "existencia" not in " ".join(provider.calls)
     assert "Omitting the frase del día" in caplog.text
     assert "skipping" in caplog.text
+
+
+def test_prohibited_lead_in_keeps_the_reworded_quote(tmp_path, monkeypatch, caplog):
+    """The production miss: a harmless quote dropped because the lead-in was blocked."""
+    caplog.set_level("WARNING")
+    captured = _capture_concat(monkeypatch)
+    epicteto = next(quote for quote in QUOTES if quote.id == "epicteto-enquiridion-juicios")
+    provider = _Provider(
+        lambda text: (
+            ContentRejectedError("Error code: 400 - PROHIBITED_CONTENT", status_code=400)
+            if "Para cerrar" in text or text.startswith("Y para terminar")
+            else WAV
+        )
+    )
+    script = _script(STORY, epicteto)
+    chunks = AudioMaker._split_into_chunks(script)
+    assert all(not is_standalone_quote_lead_in(chunk) for chunk in chunks)
+    assert not any("Para cerrar" in chunk for chunk in chunks)
+
+    result = _maker(provider).generate_audio(script, str(tmp_path / "briefing.wav"))
+
+    assert result
+    spoken = "\n".join(captured["texts"])
+    assert "Epicteto" in spoken
+    assert "«No son las cosas" in spoken
+    assert _OUTRO in spoken
+    assert len(captured["texts"]) == len(chunks)
+    assert any(call.startswith("Y para terminar, una frase de Epicteto:") for call in provider.calls)
+    assert any(call.startswith("Les dejo una idea de Epicteto:") for call in provider.calls)
+    assert "Omitting the frase del día" not in caplog.text
 
 
 def test_blocked_story_chunk_is_skipped_and_the_quote_stays(tmp_path, monkeypatch):
@@ -225,7 +294,8 @@ def test_blocked_story_chunk_is_skipped_and_the_quote_stays(tmp_path, monkeypatc
     assert result
     spoken = "\n".join(captured["texts"])
     assert "BLOQUEADO" not in spoken
-    assert QUOTE_INTRO in spoken
+    assert "Y para terminar, una frase de René Descartes:" in spoken
+    assert "«Pienso, luego existo.»" in spoken
     assert "Descartes" in spoken
     assert _OUTRO in spoken
 
@@ -251,7 +321,7 @@ def test_sanitized_retry_keeps_the_chunk(tmp_path, monkeypatch):
     assert result
     spoken = "\n".join(captured["texts"])
     assert "murió" in spoken  # original text still marks the chunk; audio used the retry
-    assert QUOTE_INTRO in spoken
+    assert "Y para terminar, una frase de René Descartes:" in spoken
     assert any("perdió" in call for call in provider.calls)
 
 

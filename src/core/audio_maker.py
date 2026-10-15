@@ -8,12 +8,19 @@ import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from src.core.daily_quote import is_quote_intro, word_moderation_stem
+from src.core.daily_quote import (
+    is_quote_intro,
+    is_standalone_quote_lead_in,
+    merge_lead_in_and_quote,
+    rephrase_legacy_quote_chunk,
+    reword_closing_quote,
+    word_moderation_stem,
+)
 
 logger = logging.getLogger("news_briefing")
 
-# Beat before "Para cerrar, la frase del día", longer than a section-header gap
-# so the close doesn't run into the last story.
+# Beat before the frase del día (lead-in and quotation in one chunk), longer
+# than a section-header gap so the close doesn't run into the last story.
 QUOTE_LEAD_IN_MS = 800
 
 _MAX_WORKERS = 2  # keep well below RPM quota limits
@@ -513,13 +520,14 @@ class AudioMaker:
     Orchestrates TTS generation using OpenRouter as the only provider
     (model/voice configured via config.yaml; default Gemini Flash TTS).
 
-    A chunk rejected by content moderation (HTTP 400) is retried once.
-    News chunks get a light sanitizing pass when they contain a sensitive
-    word. If the provider still refuses the chunk, it is left out and the
-    rest of the briefing is synthesized. A blocked frase del día is not
-    reworded: the quote and its intro line are both omitted. Quota
-    exhaustion and any other failure still abort the audio stage; PDF and
-    email continue either way.
+    A chunk rejected by content moderation (HTTP 400, including
+    PROHIBITED_CONTENT) is retried once. News chunks get a light sanitizing
+    pass when they contain a sensitive word. The frase del día is a single
+    chunk — lead-in and quotation together — and its retry only rewords the
+    lead-in, leaving the quotation verbatim. If the provider still refuses
+    the chunk, it is left out and the rest of the briefing is synthesized.
+    Quota exhaustion and any other failure still abort the audio stage; PDF
+    and email continue either way.
     """
 
     def __init__(
@@ -592,9 +600,9 @@ class AudioMaker:
 
         results: dict[int, bytes] = {}
         skipped: set[int] = set()
-        # The frase del día is retried as written. A reworded quote would
-        # air as a different line, so a second block drops the quote and
-        # its intro instead of speaking a paraphrase.
+        # The frase del día is one chunk. A block retries once with another
+        # lead-in; the quotation is not paraphrased. A second block drops
+        # that chunk. News chunks still get the stem-sanitizing retry.
         quote_indexes = _quote_section_indexes(chunks)
         with ThreadPoolExecutor(max_workers=min(len(chunks), _MAX_WORKERS)) as pool:
             futures = {
@@ -675,24 +683,24 @@ class AudioMaker:
         """Synthesize one chunk. Moderation blocks get one retry.
 
         When ``sanitize`` is set, the retry softens moderation-sensitive
-        words. The frase del día passes ``sanitize=False`` so a blocked
-        quote is omitted rather than reworded. ``ContentRejectedError``
+        words. The frase del día passes ``sanitize=False``: the retry
+        rewords the lead-in and keeps the quotation. ``ContentRejectedError``
         propagates when the retry is also refused. Any other failure
         returns None and aborts the briefing.
         """
         try:
             return self._synthesize_once(text)
         except ContentRejectedError as err:
-            retry_text = sanitize_tts_text(text) if sanitize else text
-            if retry_text != text:
-                logger.warning(
-                    "TTS rejected a chunk (moderation/4xx); retrying once with sanitized text. "
-                    f"{str(err)[:180]}"
-                )
+            if sanitize:
+                retry_text = sanitize_tts_text(text)
+                how = "sanitized text" if retry_text != text else "the same text"
             else:
-                logger.warning(
-                    f"TTS rejected a chunk (moderation/4xx); retrying once. {str(err)[:180]}"
-                )
+                retry_text = reword_closing_quote(text)
+                how = "a reworded lead-in" if retry_text != text else "the same text"
+            logger.warning(
+                f"TTS rejected a chunk (moderation/4xx); retrying once with {how}. "
+                f"{str(err)[:180]}"
+            )
             return self._synthesize_once(retry_text)
 
     def _synthesize_once(self, text: str) -> bytes | None:
@@ -752,8 +760,8 @@ class AudioMaker:
 
         When `chunk_texts` is provided, a short pause is inserted after each
         category-header chunk so section announcements don't run into the
-        following story. The frase del día gets a longer pause *before* its
-        intro ("Para cerrar, la frase del día:").
+        following story. The frase del día gets a longer pause *before* the
+        chunk that carries the lead-in and the quotation together.
         """
         import numpy as np
         import soundfile as sf
@@ -779,6 +787,7 @@ class AudioMaker:
                 chunk_texts
                 and i < len(wav_paths) - 1
                 and i < len(chunk_texts)
+                and not is_quote_intro(chunk_texts[i])
                 and AudioMaker._is_section_header_chunk(chunk_texts[i])
             )
             if is_header and header_gap_ms > 0:
@@ -795,19 +804,22 @@ class AudioMaker:
         - intro   → first paragraph, own chunk
         - category header → own chunk
         - story   → headline + body, paired 2 stories per chunk to halve API calls
-        - frase del día → intro line and quote, each its own chunk (never glued
-          onto the previous story, so the lead-in pause stays in front of it)
+        - frase del día → lead-in and quotation in one chunk (never the lead-in
+          alone, and never glued onto the previous story, so the 800 ms pause
+          stays in front of it)
         - outro   → last paragraph, own chunk
         """
         paragraphs = [p.strip() for p in re.split(r"\n\n+", text) if p.strip()]
         if len(paragraphs) <= 2:
-            return paragraphs
+            return _finalize_quote_chunks(paragraphs)
 
         last_idx = len(paragraphs) - 1
         # The closing quote sits immediately before the sign-off. Pull it out
         # before story pairing so a long quote is not absorbed as story body.
         quote_start = last_idx
-        if last_idx >= 1 and is_quote_intro(paragraphs[last_idx - 1]):
+        if is_quote_intro(paragraphs[last_idx]):
+            quote_start = last_idx
+        elif last_idx >= 1 and is_quote_intro(paragraphs[last_idx - 1]):
             quote_start = last_idx - 1
         elif last_idx >= 2 and is_quote_intro(paragraphs[last_idx - 2]):
             quote_start = last_idx - 2
@@ -838,6 +850,32 @@ class AudioMaker:
                 i += 1
 
         while i <= last_idx:
-            chunks.append(paragraphs[i])  # quote intro, quote, then outro
+            chunks.append(paragraphs[i])  # quote, then outro
             i += 1
-        return chunks
+        return _finalize_quote_chunks(chunks)
+
+
+def _finalize_quote_chunks(chunks: list[str]) -> list[str]:
+    """One chunk for the close. A bare lead-in is merged or dropped.
+
+    OpenRouter rejects the standalone line "Para cerrar, la frase del día:"
+    as PROHIBITED_CONTENT. That chunk is never returned.
+    """
+    finalized: list[str] = []
+    i = 0
+    while i < len(chunks):
+        chunk = chunks[i]
+        if is_standalone_quote_lead_in(chunk):
+            nxt = chunks[i + 1] if i + 1 < len(chunks) else ""
+            if "«" in (nxt or ""):
+                finalized.append(merge_lead_in_and_quote(chunk, nxt))
+                i += 2
+                continue
+            logger.warning(
+                "Dropping a standalone frase-del-día lead-in; TTS blocks that chunk."
+            )
+            i += 1
+            continue
+        finalized.append(rephrase_legacy_quote_chunk(chunk))
+        i += 1
+    return finalized

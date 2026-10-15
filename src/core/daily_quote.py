@@ -28,8 +28,45 @@ logger = logging.getLogger("news_briefing")
 
 QUOTE_HISTORY_PATH = "workspace/quote_history.jsonl"
 QUOTE_REUSE_WINDOW_DAYS = 60
+# Legacy lead-in. Kept so a model-written close can still be stripped.
+# It is not sent to TTS on its own: OpenRouter flags that standalone chunk
+# as PROHIBITED_CONTENT and the quotation is dropped with it.
 QUOTE_INTRO = "Para cerrar, la frase del día:"
 _BRIEFING_TZ = ZoneInfo("America/Argentina/Buenos_Aires")
+
+# The blocked line, with or without a trailing colon, and nothing after it.
+_LEGACY_INTRO_LINE_RE = re.compile(
+    r"^para cerrar,?\s+la frase del d[ií]a\s*:?\s*$",
+    re.IGNORECASE,
+)
+# Same lead-in when a quotation was glued on after the colon.
+_LEGACY_INTRO_WITH_BODY_RE = re.compile(
+    r"^para cerrar,?\s+la frase del d[ií]a\s*:\s+\S",
+    re.IGNORECASE,
+)
+_LEGACY_INTRO_STRIP_RE = re.compile(
+    r"^para cerrar,?\s+la frase del d[ií]a\s*:\s*",
+    re.IGNORECASE,
+)
+# Primary or fallback lead-in with an author and a colon, but no quotation.
+_BARE_AUTHOR_LEAD_RE = re.compile(
+    r"^(?:y para terminar,?\s+una frase de|les dejo una idea de)\s+[^:«».]{1,80}:\s*$",
+    re.IGNORECASE,
+)
+_PRIMARY_OPEN_RE = re.compile(
+    r"^y para terminar,?\s+una frase de\s+\S",
+    re.IGNORECASE,
+)
+_FALLBACK_OPEN_RE = re.compile(
+    r"^les dejo una idea de\s+\S",
+    re.IGNORECASE,
+)
+_CLOSING_WITH_AUTHOR_RE = re.compile(
+    r"^(?:Y para terminar, una frase de|Les dejo una idea de)\s+(.+?):\s*(«.*»)\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_QUOTATION_AND_AUTHOR_RE = re.compile(r"^(«.*»)\s+(.+)$", re.DOTALL)
+_QUOTATION_ONLY_RE = re.compile(r"^(«.*»)\s*$", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -627,24 +664,145 @@ def quote_is_moderation_sensitive(quote: DailyQuote) -> bool:
     return text_has_moderation_stem(quote.text) or text_has_moderation_stem(quote.author)
 
 
+def _clean_author(author: str) -> str:
+    return " ".join((author or "").split()).rstrip(".")
+
+
+def _wrap_quotation(quoted: str) -> str:
+    quoted = " ".join((quoted or "").split())
+    if quoted.startswith("«") and quoted.endswith("»"):
+        return quoted
+    return f"«{quoted.strip('«» ').strip()}»"
+
+
+def _parse_quotation_and_author(text: str) -> tuple[str, str] | None:
+    """Author and «quotation» from a closing line or a legacy spoken quote."""
+    raw = " ".join((text or "").split())
+    if not raw:
+        return None
+    match = _CLOSING_WITH_AUTHOR_RE.match(raw)
+    if match:
+        return _clean_author(match.group(1)), match.group(2).strip()
+    match = _QUOTATION_AND_AUTHOR_RE.match(raw)
+    if match:
+        author = _clean_author(match.group(2))
+        if author:
+            return author, match.group(1).strip()
+    match = _QUOTATION_ONLY_RE.match(raw)
+    if match:
+        return "", match.group(1).strip()
+    return None
+
+
+def format_closing_quote(author: str, quoted: str) -> str:
+    """Spoken close: lead-in and quotation in one sentence."""
+    author = _clean_author(author)
+    quoted = _wrap_quotation(quoted)
+    if author:
+        return f"Y para terminar, una frase de {author}: {quoted}"
+    return f"Y para terminar, una frase: {quoted}"
+
+
+def format_closing_quote_fallback(author: str, quoted: str) -> str:
+    """Second wording when TTS blocks the primary lead-in.
+
+    The quotation stays verbatim. Only the framing sentence changes, and it
+    avoids the line OpenRouter has been rejecting.
+    """
+    author = _clean_author(author)
+    quoted = _wrap_quotation(quoted)
+    if author:
+        return f"Les dejo una idea de {author}: {quoted}"
+    return f"Les dejo esta idea: {quoted}"
+
+
+def reword_closing_quote(text: str) -> str:
+    """Alternate lead-in for a blocked frase del día. The quotation is kept."""
+    parsed = _parse_quotation_and_author(text)
+    if not parsed or not parsed[0]:
+        return (text or "").strip()
+    author, quoted = parsed
+    primary = format_closing_quote(author, quoted)
+    if (text or "").strip() == primary:
+        return format_closing_quote_fallback(author, quoted)
+    return primary
+
+
+def rephrase_legacy_quote_chunk(text: str) -> str:
+    """Rewrite a chunk that still starts with the blocked lead-in."""
+    raw = (text or "").strip()
+    if not raw or is_standalone_quote_lead_in(raw):
+        return raw
+    if _PRIMARY_OPEN_RE.match(raw) or _FALLBACK_OPEN_RE.match(raw):
+        return raw
+    if not _LEGACY_INTRO_WITH_BODY_RE.match(raw):
+        return raw
+    body = _LEGACY_INTRO_STRIP_RE.sub("", raw, count=1).strip()
+    parsed = _parse_quotation_and_author(body)
+    if not parsed:
+        return raw
+    return format_closing_quote(parsed[0], parsed[1])
+
+
+def is_standalone_quote_lead_in(text: str) -> bool:
+    """True when a chunk is only the lead-in, with no quotation to speak."""
+    raw = " ".join((text or "").split())
+    if not raw or "«" in raw or "»" in raw:
+        return False
+    return bool(_LEGACY_INTRO_LINE_RE.match(raw) or _BARE_AUTHOR_LEAD_RE.match(raw))
+
+
+def merge_lead_in_and_quote(lead_in: str, quote_body: str) -> str:
+    """One spoken sentence. The bare lead-in is not returned on its own."""
+    parsed = _parse_quotation_and_author(quote_body)
+    if parsed and parsed[0]:
+        return format_closing_quote(parsed[0], parsed[1])
+    body = (quote_body or "").strip()
+    lead = " ".join((lead_in or "").split())
+    author_match = re.match(
+        r"^(?:Y para terminar, una frase de|Les dejo una idea de)\s+([^:«»]+):\s*$",
+        lead,
+        re.IGNORECASE,
+    )
+    if author_match:
+        return format_closing_quote(author_match.group(1), body)
+    if body:
+        parsed_body = _parse_quotation_and_author(body)
+        if parsed_body:
+            return format_closing_quote(parsed_body[0], parsed_body[1])
+        return format_closing_quote("", body)
+    return format_closing_quote("", " ")
+
+
 def is_quote_intro(text: str) -> bool:
     """True when `text` opens the spoken frase-del-día close."""
-    raw = (text or "").strip().lower()
+    raw = (text or "").strip()
     if not raw:
         return False
-    first = raw.splitlines()[0].strip().rstrip(".")
-    bare = QUOTE_INTRO.lower().rstrip(":")
-    return first == bare or first.startswith(bare + ":")
+    first = raw.splitlines()[0].strip()
+    if _LEGACY_INTRO_LINE_RE.match(first) or _LEGACY_INTRO_WITH_BODY_RE.match(first):
+        return True
+    if _PRIMARY_OPEN_RE.match(first) and "«" in raw:
+        return True
+    if _FALLBACK_OPEN_RE.match(first) and "«" in raw:
+        return True
+    return False
 
 
 def spoken_quote(quote: DailyQuote) -> str:
-    """Quote plus author, ready to be read aloud."""
+    """Quotation plus author, the legacy paragraph that followed the lead-in."""
     return f"«{quote.text.strip()}» {quote.author.strip()}."
 
 
 def quote_paragraphs(quote: DailyQuote) -> list[str]:
-    """Intro line, then the quote. A blank line between them is a spoken beat."""
-    return [QUOTE_INTRO, spoken_quote(quote)]
+    """The closing quotation as a single paragraph.
+
+    A blank line used to separate ``QUOTE_INTRO`` from the quote, and TTS
+    then sent that lead-in alone. OpenRouter blocks that chunk as
+    PROHIBITED_CONTENT, which dropped the quotation. Lead-in and quote now
+    share one paragraph.
+    """
+    return [format_closing_quote(quote.author, f"«{quote.text.strip()}»")]
 
 
 def date_from_folder(folder_name: str | None) -> date:

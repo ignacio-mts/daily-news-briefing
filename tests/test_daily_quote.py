@@ -12,8 +12,13 @@ from src.core.daily_quote import (
     QUOTE_REUSE_WINDOW_DAYS,
     QUOTES,
     DailyQuote,
+    format_closing_quote_fallback,
+    is_quote_intro,
+    is_standalone_quote_lead_in,
     quote_for_briefing,
     quote_is_moderation_sensitive,
+    quote_paragraphs,
+    reword_closing_quote,
     select_daily_quote,
     spoken_quote,
     text_has_moderation_stem,
@@ -41,9 +46,26 @@ def test_catalog_is_curated_attributed_and_covers_the_window():
 
 
 def test_spoken_intro_is_the_closing_line():
+    # The old lead-in stays recognizable so a model-written close can be stripped,
+    # but it is no longer a spoken paragraph of its own.
     assert QUOTE_INTRO == "Para cerrar, la frase del día:"
     quote = next(q for q in QUOTES if q.id == "descartes-pienso")
     assert spoken_quote(quote) == "«Pienso, luego existo.» René Descartes."
+    closing = "Y para terminar, una frase de René Descartes: «Pienso, luego existo.»"
+    assert quote_paragraphs(quote) == [closing]
+    assert is_quote_intro(closing)
+    assert not is_standalone_quote_lead_in(closing)
+    assert is_standalone_quote_lead_in(QUOTE_INTRO)
+    epicteto = next(q for q in QUOTES if q.id == "epicteto-enquiridion-juicios")
+    line = quote_paragraphs(epicteto)[0]
+    assert line.startswith("Y para terminar, una frase de Epicteto:")
+    assert f"«{epicteto.text}»" in line
+    assert "Para cerrar" not in line
+    fallback = reword_closing_quote(line)
+    assert fallback == format_closing_quote_fallback(epicteto.author, f"«{epicteto.text}»")
+    assert f"«{epicteto.text}»" in fallback
+    assert fallback != line
+    assert "Para cerrar" not in fallback
 
 
 def test_select_skips_quotes_used_inside_the_window_and_replays_the_same_day():
@@ -309,10 +331,12 @@ def test_write_script_stage_puts_quote_in_the_script(tmp_path, monkeypatch):
     path = run_write_script(str(target))
     assert path
     script = (target / "radio_script.txt").read_text(encoding="utf-8")
-    assert QUOTE_INTRO in script
+    assert "Y para terminar, una frase de" in script
+    assert "«" in script
+    assert QUOTE_INTRO not in script
     assert script.count(_OUTRO) == 1
     assert script.strip().endswith(_OUTRO)
-    assert script.index(QUOTE_INTRO) < script.index(_OUTRO)
+    assert script.index("Y para terminar") < script.index(_OUTRO)
     assert len([ln for ln in history.read_text(encoding="utf-8").splitlines() if ln.strip()]) == 1
 
 
