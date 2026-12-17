@@ -11,8 +11,8 @@
 # file also works (load_dotenv does not override real env vars).
 #
 # Required secrets/env vars:
-#   AWS_BEARER_TOKEN_BEDROCK   (text stages -> Amazon Bedrock / Nova)
-#   OPENROUTER_API_KEY         (TTS voice -> OpenRouter / Gemini Aoede)
+#   OPENROUTER_API_KEY         (text stages + TTS voice -> OpenRouter; default)
+#   (for Amazon Bedrock text: LLM_BACKEND=bedrock + AWS_BEARER_TOKEN_BEDROCK)
 #   GMAIL_SENDER, GMAIL_APP_PASSWORD, GMAIL_RECIPIENT   (email delivery)
 # Optional: TYPESAFE_API_KEY (Jev filter). Missing key keeps the current path.
 #
@@ -25,7 +25,7 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.local/bin:$PATH"
 
 # Non-secret backend selection. Override by exporting these before calling.
-export LLM_BACKEND="${LLM_BACKEND:-bedrock}"
+export LLM_BACKEND="${LLM_BACKEND:-openrouter}"
 export BEDROCK_REGION="${BEDROCK_REGION:-us-east-1}"
 export TTS_BACKEND="${TTS_BACKEND:-openrouter}"
 

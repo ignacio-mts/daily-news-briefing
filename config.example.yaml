@@ -1,5 +1,26 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# config.example.yaml — plantilla genérica del News Briefing
+#
+# Cómo usarla:
+#   • Copiala a config.yaml y editala:  cp config.example.yaml config.yaml
+#   • O dejala como está: si no existe config.yaml, el pipeline usa este archivo.
+#   • También podés apuntar a otro archivo con la variable NEWS_BRIEFING_CONFIG.
+#
+# Qué conviene tocar primero:
+#   1. project.reader_profile  → quién es el lector (tono y nivel).
+#   2. weather                 → tu ciudad (nombre, coordenadas y zona horaria).
+#   3. categories.*.interests  → qué te interesa / qué rechazar en cada sección.
+#   4. categories.*.feeds      → las fuentes: borrá las que no quieras (cada
+#      línea es una fuente) y sumá las tuyas. Menos fuentes = corrida más rápida
+#      y más barata.
+#
+# Nota: el saludo, la fecha y los nombres de carpeta del briefing se calculan
+# en hora de Buenos Aires (America/Argentina/Buenos_Aires), sea cual sea la
+# zona que pongas en weather.timezone.
+# ─────────────────────────────────────────────────────────────────────────────
+
 project:
-  language: "Español Rioplatense"
+  language: "Español"  # idioma de redacción del briefing
   # Hard total ceiling after per-category min/max. Trim drops surplus first
   # (count > min), lowest-priority categories first (end of category_order),
   # then lowest-ranked stories within a category. Never pads with junk; floors
@@ -32,13 +53,11 @@ project:
   # Perfil del lector: se inyecta en el prompt de redacción para calibrar qué
   # dar por sabido y qué explicar. Editá esto para cambiar el tono/las asunciones.
   reader_profile: >-
-    El lector es un ingeniero de software argentino, técnicamente sofisticado y
-    con buen dominio de tecnología, IA, finanzas y actualidad. Asumí ese nivel:
-    NO expliques ni definas empresas, personas, siglas o conceptos que una
-    persona informada del rubro ya conoce (por ejemplo qué es Nvidia, un GPU,
-    un LLM, la Reserva Federal, el FMI o el riesgo país). Nada de glosas del
-    tipo "Nvidia, la empresa que fabrica chips". Usá el espacio para el hecho
-    nuevo, el contexto no obvio y la consecuencia, no para explicar lo básico.
+    El lector es una persona informada, con buen dominio de tecnología, ciencia
+    y actualidad. Asumí ese nivel: NO expliques ni definas empresas, personas,
+    siglas o conceptos que una persona informada del rubro ya conoce. Usá el
+    espacio para el hecho nuevo, el contexto no obvio y la consecuencia, no para
+    explicar lo básico. Tono sobrio, claro y directo.
 
 tts:
   # backend: which TTS provider to use — "openrouter" or "elevenlabs".
@@ -56,15 +75,16 @@ tts:
       similarity_boost: 0.8
       style: 0.0
       use_speaker_boost: true
-  system_instruction: "Hablá en español rioplatense neutro, con el ritmo y la cadencia de un conductor de radio informativa de Buenos Aires. El tono es cálido, claro y profesional. Ritmo ágil y constante. Pronunciá las eses con suavidad, sin silbido ni énfasis. Sonido limpio y seco, sin eco ni reverberación."
+  system_instruction: "Hablá en español, con el ritmo y la cadencia de un conductor de radio informativa. El tono es cálido, claro y profesional. Ritmo ágil y constante. Sonido limpio y seco, sin eco ni reverberación."  # Cambialo por el acento/estilo que prefieras
 
 weather:
   # Open-Meteo (gratis, sin API key, unidades métricas).
-  # Coordenadas por defecto: centro de Buenos Aires (CABA).
-  location_name: "Buenos Aires"
-  latitude: -34.6037
-  longitude: -58.3816
-  timezone: "America/Argentina/Buenos_Aires"
+  # PLACEHOLDER: poné tu ciudad. Coordenadas en https://open-meteo.com/en/docs
+  # (o buscá tu ciudad en cualquier mapa) y zona horaria en formato IANA.
+  location_name: "Tu ciudad"
+  latitude: 0.0
+  longitude: 0.0
+  timezone: "UTC"          # ej. "Europe/Madrid", "America/Mexico_City"
   forecast_days: 4  # hoy + 3 días siguientes
 
 # Señales deterministas de selección (src/core/story_signals.py, SignalConfig).
@@ -126,10 +146,14 @@ selection:
   genre_drop_min_confidence: 0.8
 
 categories:
+
+  # ── argentina ───────────────────────────────────────────────────
+  # Sección nacional. La clave `argentina` se mantiene por compatibilidad con el código; cambiá `display_name`, el criterio y las fuentes por las de tu país.
   argentina:
     display_name: "Argentina"
-    interests: "SOLO noticias de alto impacto nacional: macroeconomía (inflación, dólar, política monetaria y fiscal, paritarias, actividad), política de peso (Gobierno, Congreso, elecciones y sus implicancias), y justicia o instituciones cuando el hecho es estructural — no crónica judicial menor. En deportes, HARD REJECT de fútbol de liga y ruido deportivo: SOLO eventos verdaderamente excepcionales ya en intereses (Mundiales, finales de Copa Libertadores, resultados clave de selecciones nacionales, finales de clubes argentinos en competencias internacionales de primer orden, Grand Slams, Juegos Olímpicos, campeonatos del mundo). RECHAZAR EXPLÍCITAMENTE — es ruido, no un hecho mayor: partidos de liga local (Liga Profesional, Premier League, La Liga, Serie A, Bundesliga y equivalentes), fechas y fixtures de rutina, crónicas de partidos, resúmenes rutinarios de Champions League u otras copas europeas si no son excepcionales (final o hito histórico), rumores de transferencias y fichajes, filler de Messi/CR7 u otras estrellas sin evento mayor. IGNORAR y RECHAZAR: farándula, chimento, espectáculos y celebrities; reality TV (Gran Hermano y similares); recetas y gastronomía de lifestyle; clima y pronósticos meteorológicos; policiales locales y crónica roja sin relevancia nacional; periodismo de servicio y contenido utilitario (dónde/cómo votar, padrón electoral, cómo hacer trámites, horarios, feriados, guías paso a paso, calendarios de pago, 'todo lo que tenés que saber'); ofertas, cupones y descuentos de apps de consumo; horóscopos; listas tipo clickbait; y trivia doméstica extranjera sin consecuencia para Argentina (sueldos o beneficios de funcionarios de otros países, política municipal foránea, nombramientos burocráticos rutinarios en el exterior)."
+    interests: "Noticias de alto impacto nacional: macroeconomía, política de peso (gobierno, congreso, elecciones y sus implicancias) y justicia o instituciones cuando el hecho es estructural. IGNORAR y RECHAZAR: farándula y espectáculos, deportes de rutina, policiales menores, periodismo de servicio y contenido utilitario, ofertas y cupones, horóscopos y listas clickbait."
     feeds:
+      # RSS (rápidas y baratas). Borrá las líneas que no quieras.
       - {name: "TN", rss: "https://tn.com.ar/rss.xml", web: "https://tn.com.ar"}
       - {name: "La Nacion", rss: "https://www.lanacion.com.ar/arc/outboundfeeds/rss/?outputType=xml"}
       - {name: "Perfil", rss: "https://www.perfil.com/feed"}
@@ -139,56 +163,67 @@ categories:
       - {name: "Cenital", rss: "https://cenital.com/feed/"}
       - {name: "iProfesional", rss: "https://www.iprofesional.com/rss/home"}
       - {name: "FitraLeaks", rss: "https://filtraleaks.com/feed/"}
+      # Sólo web: se extraen con Playwright + LLM (más lentas y más caras; podalas primero si querés ahorrar).
       - {name: "Infobae", web: "https://www.infobae.com/"}
       - {name: "Página/12", web: "https://www.pagina12.com.ar/"}
       - {name: "Clarín", web: "https://www.clarin.com/"}
 
+  # ── world_news ──────────────────────────────────────────────────
+  # Internacional.
   world_news:
     display_name: "Mundo"
-
-    interests: "Acontecimientos internacionales de relevancia global, contados desde su significado e impacto, no desde la logística. Geopolítica y diplomacia entre potencias, guerras y conflictos armados, crisis políticas e institucionales, resultados de elecciones importantes y sus consecuencias (quién ganó y qué implica, NO cómo ni dónde se vota), economía y mercados globales, catástrofes y eventos de gran escala. El criterio es la importancia mundial del hecho para un lector argentino que quiere entender el mundo: debe haber consecuencia geopolítica, de mercados, o relevante para Argentina. En deportes, las mismas reglas DURAS que en Argentina: SOLO hechos verdaderamente excepcionales (Mundiales, finales de Libertadores, resultados clave de selecciones, Juegos Olímpicos). RECHAZAR fútbol de liga, resúmenes rutinarios de Champions, rumores de pases/transferencias, filler de Messi/CR7 y crónica deportiva de rutina. IGNORAR: periodismo de servicio y contenido para diásporas o públicos locales puntuales (dónde votan los extranjeros en otro país, cómo tramitar, guías paso a paso), interés humano blando sin trascendencia, farándula y celebridades, virales y curiosidades, cobertura hiperlocal de un país sin proyección internacional, política doméstica menor de otros países sin proyección internacional, subas o bajas de sueldos o beneficios de funcionarios extranjeros, nombramientos y rotaciones burocráticas rutinarias en el extranjero, y crónicas parlamentarias locales de países sin impacto global — salvo que el hecho tenga consecuencia geopolítica, de mercados o relevante para Argentina."
+    interests: "Acontecimientos internacionales de relevancia global, contados desde su significado e impacto: geopolítica, guerras y conflictos, crisis políticas e institucionales, resultados de elecciones importantes, economía y mercados globales, catástrofes. IGNORAR: política doméstica menor de otros países, interés humano blando, farándula, virales y curiosidades."
     feeds:
+      # RSS (rápidas y baratas). Borrá las líneas que no quieras.
       - {name: "BBC World", rss: "http://feeds.bbci.co.uk/news/world/rss.xml"}
       - {name: "The Guardian", rss: "https://www.theguardian.com/world/rss"}
       - {name: "Le Monde (FR)", rss: "https://www.lemonde.fr/international/rss_full.xml"}
       - {name: "Al Jazeera", rss: "https://www.aljazeera.com/xml/rss/all.xml"}
       - {name: "DW News", rss: "https://rss.dw.com/xml/rss-en-all"}
       - {name: "France 24", rss: "https://www.france24.com/en/rss"}
-      - {name: "AP News", web: "https://apnews.com/world-news"}
       - {name: "The Intercept", rss: "https://theintercept.com/feed/?lang=en"}
       - {name: "Visual Capitalist", rss: "https://www.visualcapitalist.com/feed/"}
+      # Sólo web: se extraen con Playwright + LLM (más lentas y más caras; podalas primero si querés ahorrar).
+      - {name: "AP News", web: "https://apnews.com/world-news"}
 
+  # ── investigacion ───────────────────────────────────────────────
+  # Periodismo de investigación.
   investigacion:
     display_name: "Investigación"
-
-    interests: "Periodismo de investigación con hallazgos concretos: filtraciones, corrupción, crimen organizado, abuso de poder, documentos clasificados, inteligencia abierta (OSINT). PRIORIZÁ investigaciones que revelan algo nuevo y de peso, con impacto político, económico o social. IGNORAR: notas metodológicas o de proceso sin hallazgo, opinión y columnas, contenido promocional de la organización, y piezas de seguimiento menores sin novedad sustantiva."
+    interests: "Periodismo de investigación con hallazgos concretos: filtraciones, corrupción, crimen organizado, abuso de poder, documentos clasificados, inteligencia abierta (OSINT). Priorizá el trabajo original con evidencia por sobre la opinión."
     feeds:
+      # RSS (rápidas y baratas). Borrá las líneas que no quieras.
       - {name: "ICIJ", rss: "https://www.icij.org/feed/"}
       - {name: "OCCRP", rss: "https://www.occrp.org/en/feed/"}
       - {name: "Bellingcat", rss: "https://www.bellingcat.com/feed/"}
       - {name: "ProPublica", rss: "https://feeds.propublica.org/propublica/main"}
 
+  # ── technology ──────────────────────────────────────────────────
+  # Tecnología.
   technology:
     display_name: "Tecnología"
-
-    interests: "Inteligencia artificial, hardware, programación, startups tecnológicas, criptomonedas, computación cuántica, exploración espacial, biotecnología, robótica, realidad aumentada, impresión 3D, nanotecnología. También papers científicos importantes en IA, machine learning, computer science: nuevos modelos, arquitecturas, técnicas o resultados de investigación destacados. PRIORIZÁ anuncios sustantivos, lanzamientos relevantes, avances con impacto, y M&A o funding de startups/empresas tech (aunque la empresa sea de consumo). HARD REJECT de ruido comercial blando — no es noticia de tecnología para este lector: deals y descuentos (X% off, cupones, códigos promocionales), shopping afiliado, posts de ofertas tipo The Verge Deals / Wirecutter, reseñas de productos de consumo y guías de compra, y apps de lifestyle de consumo enmarcadas como promo (pet sitting tipo Rover, delivery de comida, Uber Eats/PedidosYa y similares). Una mención de una marca de consumo en una historia sustantiva de negocio/tecnología SÍ vale; el marco de oferta/descuento no. IGNORAR: opinión y editoriales sin novedad, rants y debates de comunidad, releases de versiones menores sin importancia, marketing y contenido patrocinado, rumores y filtraciones sin confirmar, y drama corporativo trivial."
+    interests: "Inteligencia artificial, hardware, programación, software, startups tecnológicas y exploración espacial. Priorizá lanzamientos y cambios con impacto real. RECHAZAR: ofertas, cupones, reviews patrocinadas y guías de compra."
     feeds:
+      # RSS (rápidas y baratas). Borrá las líneas que no quieras.
       - {name: "Slashdot", rss: "http://rss.slashdot.org/Slashdot/slashdotMain", web: "https://slashdot.org"}
       - {name: "HackerNews", rss: "https://news.ycombinator.com/rss"}
       - {name: "HackerNoon", rss: "https://hackernoon.com/feed"}
       - {name: "The Verge", rss: "https://www.theverge.com/rss/index.xml"}
       - {name: "TechCrunch", rss: "https://techcrunch.com/feed/"}
       - {name: "Ars Technica", rss: "http://feeds.arstechnica.com/arstechnica/index"}
-      - {name: "Rest of World", web: "https://restofworld.org/"}
       - {name: "IEEE Spectrum", rss: "https://spectrum.ieee.org/rss/fulltext"}
       - {name: "Wired", rss: "https://www.wired.com/feed/rss"}
+      # Sólo web: se extraen con Playwright + LLM (más lentas y más caras; podalas primero si querés ahorrar).
+      - {name: "Rest of World", web: "https://restofworld.org/"}
       - {name: "HuggingFace Papers", web: "https://huggingface.co/papers"}
 
+  # ── ciberseguridad ──────────────────────────────────────────────
+  # Ciberseguridad.
   ciberseguridad:
     display_name: "Ciberseguridad"
-
-    interests: "Vulnerabilidades críticas (CVEs de alto impacto), brechas de datos significativas, campañas de ransomware, ataques a infraestructura crítica, malware nuevo, operaciones de actores estatales, alertas oficiales de CISA o equivalentes, análisis de policy y privacidad. Ignorá tutoriales, opinión genérica, marketing de productos de seguridad, y CVEs de bajo impacto sin explotación activa."
+    interests: "Vulnerabilidades críticas (CVEs de alto impacto), brechas de datos significativas, campañas de ransomware, ataques a infraestructura crítica y advisories de proveedores y agencias. IGNORAR el marketing de vendors y las notas genéricas de buenas prácticas."
     feeds:
+      # RSS (rápidas y baratas). Borrá las líneas que no quieras.
       - {name: "Krebs on Security", rss: "https://krebsonsecurity.com/feed/"}
       - {name: "The Hacker News", rss: "https://feeds.feedburner.com/TheHackersNews"}
       - {name: "Bleeping Computer", rss: "https://www.bleepingcomputer.com/feed/"}
@@ -196,43 +231,51 @@ categories:
       - {name: "CISA Alerts", rss: "https://www.cisa.gov/cybersecurity-advisories/all.xml"}
       - {name: "Troy Hunt", rss: "https://www.troyhunt.com/rss/"}
 
+  # ── science ─────────────────────────────────────────────────────
+  # Ciencia.
   science:
     display_name: "Ciencia"
-
-    interests: "Espacio, NASA, SpaceX, descubrimientos físicos, biotecnología. Papers y publicaciones científicas relevantes en matemática, física, química, biología, neurociencia. Medicina: priorizá papers o avances clínicos publicados en revistas top (The Lancet, NEJM, Nature Medicine, JAMA), nuevos tratamientos, descubrimientos médicos importantes — ignorá editoriales, comentarios, correcciones, o estudios muy técnicos sin impacto general."
+    interests: "Espacio, física, biología, medicina, matemática y ciencias de la computación. Papers y publicaciones relevantes con el aporte central claro, y descubrimientos con evidencia. IGNORAR la divulgación superficial y los titulares sensacionalistas."
     feeds:
+      # RSS (rápidas y baratas). Borrá las líneas que no quieras.
       - {name: "ScienceNews", rss: "https://www.sciencenews.org/feed"}
       - {name: "Phys.org", rss: "https://phys.org/rss-feed/", web: "https://phys.org/"}
       - {name: "NASA Breaking", rss: "https://www.nasa.gov/rss/dyn/breaking_news.rss"}
       - {name: "Quanta Magazine", rss: "https://www.quantamagazine.org/feed/"}
-      - {name: "Scientific American", web: "https://www.scientificamerican.com/"}
-      - {name: "EurekAlert!", web: "https://www.eurekalert.org/"}
       - {name: "Nature", rss: "https://www.nature.com/nature.rss"}
       - {name: "New Scientist", rss: "https://www.newscientist.com/feed/home/"}
       - {name: "The Lancet", rss: "https://pubmed.ncbi.nlm.nih.gov/rss/journals/2985213R/"}
       - {name: "NEJM", rss: "https://pubmed.ncbi.nlm.nih.gov/rss/journals/0255562/"}
       - {name: "Nature Medicine", rss: "https://www.nature.com/nm.rss"}
+      # Sólo web: se extraen con Playwright + LLM (más lentas y más caras; podalas primero si querés ahorrar).
+      - {name: "Scientific American", web: "https://www.scientificamerican.com/"}
+      - {name: "EurekAlert!", web: "https://www.eurekalert.org/"}
 
+  # ── actividades ─────────────────────────────────────────────────
+  # Actividades culturales. Las fuentes de ejemplo son de Buenos Aires: reemplazalas por las de tu ciudad (o podalas).
   actividades:
     display_name: "Actividades"
-
-    interests: "Recomendaciones de actividades culturales, exposiciones, obras de teatro, festivales, ferias, lugares para visitar, restaurantes destacados, planes de fin de semana en Buenos Aires y alrededores. PRIORIZÁ recitales y shows en Argentina en los próximos meses — bandas y artistas internacionales que vienen a BA, especialmente indie, electrónica, funk rock, rock alternativo. Mencionar fecha y venue (Movistar Arena, Niceto, Vorterix, C Art Media, etc.) cuando esté disponible. Ignorá publicidad encubierta, listados genéricos sin curaduría, contenido evergreen sin fecha, releases discográficos sin tour asociado, conciertos de tributo, y eventos chicos de bandas argentinas de bajo perfil."
+    interests: "Recomendaciones de actividades culturales: exposiciones, obras de teatro, festivales, ferias y lugares para visitar. Priorizá eventos con fecha y lugar concretos."
     feeds:
+      # RSS (rápidas y baratas). Borrá las líneas que no quieras.
       - {name: "MalevaMag", rss: "https://malevamag.com/feed/"}
       - {name: "Time Out Buenos Aires", rss: "https://www.timeout.com/es/buenos-aires/feed.rss"}
       - {name: "Indie Hoy Recitales", rss: "https://indiehoy.com/category/recitales/feed/"}
       - {name: "Pitchfork News", rss: "https://pitchfork.com/rss/news/"}
       - {name: "Stereogum", rss: "https://www.stereogum.com/feed/"}
 
+  # ── business ────────────────────────────────────────────────────
+  # Negocios y economía global.
   business:
     display_name: "Negocios"
-
-    interests: "Movimientos de fondo en la economía y los negocios globales con impacto real: decisiones de bancos centrales y tasas, grandes adquisiciones y fusiones corporativas, resultados o crisis de empresas líderes, tendencias de política económica y comercial, energía y materias primas, regulación cripto y financiera. El criterio es la importancia estructural del hecho, no el ruido diario del mercado. IGNORAR: recomendaciones de inversión y stock tips ('X acciones para comprar/vender'), movimientos de rutina de índices o tickers, notas de analistas y previews de earnings, contenido promocional o patrocinado, predicciones especulativas sin fundamento, clickbait financiero, deals/cupones/descuentos de consumo (no es una historia de negocios), y paquetes salariales, aumentos o bajas de sueldo de funcionarios, ministros o primeros ministros extranjeros (aunque el monto sea alto o se presente como 'economía') — no es una historia de negocios salvo que el hecho mueva mercados, FX, o tenga consecuencia clara para Argentina o el orden global."
+    interests: "Movimientos de fondo en la economía y los negocios globales con impacto real: decisiones de bancos centrales y tasas, grandes adquisiciones, resultados clave y regulación. RECHAZAR stock tips, tickers y recomendaciones de inversión."
     feeds:
+      # RSS (rápidas y baratas). Borrá las líneas que no quieras.
       - {name: "Investing.com", rss: "https://www.investing.com/rss/news.rss"}
       - {name: "CNBC", rss: "https://www.cnbc.com/id/100003114/device/rss/rss.html"}
       - {name: "Fortune", rss: "https://fortune.com/feed"}
       - {name: "Yahoo Finance", rss: "https://finance.yahoo.com/news/rssindex"}
-      - {name: "Reuters Business", web: "https://www.reuters.com/business/"}
       - {name: "Quartz", rss: "https://qz.com/feed"}
       - {name: "MarketWatch", rss: "http://feeds.marketwatch.com/marketwatch/topstories/"}
+      # Sólo web: se extraen con Playwright + LLM (más lentas y más caras; podalas primero si querés ahorrar).
+      - {name: "Reuters Business", web: "https://www.reuters.com/business/"}

@@ -1,5 +1,7 @@
 import os
 import yaml
+
+from src.core.config_file import load_config_file
 import json
 import logging
 import re
@@ -19,10 +21,9 @@ logger = logging.getLogger(__name__)
 def load_config() -> Dict[str, Any]:
     """Loads the main configuration file."""
     try:
-        with open("config.yaml", "r") as f:
-            return yaml.safe_load(f)
+        return load_config_file()
     except FileNotFoundError:
-        logger.error("config.yaml not found.")
+        logger.error("Config not found (config.yaml / config.example.yaml).")
         return {}
 
 def sanitize_filename(name: str) -> str:

@@ -5,6 +5,8 @@ import signal
 from dotenv import load_dotenv
 
 import yaml
+
+from src.core.config_file import load_config_file
 from rich.console import Console
 from rich.panel import Panel
 
@@ -26,8 +28,7 @@ def _timeout_handler(signum, frame):
 
 def _load_config() -> dict:
     try:
-        with open("config.yaml", "r") as f:
-            return yaml.safe_load(f)
+        return load_config_file()
     except Exception:
         return {}
 

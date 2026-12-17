@@ -32,7 +32,10 @@ def main() -> int:
         print("ERROR: OPENROUTER_API_KEY no está seteada.")
         return 1
 
-    cfg_path = os.path.join(os.path.dirname(__file__), "..", "config.yaml")
+    root = os.path.join(os.path.dirname(__file__), "..")
+    cfg_path = os.path.join(root, "config.yaml")
+    if not os.path.exists(cfg_path):
+        cfg_path = os.path.join(root, "config.example.yaml")
     tts_cfg = yaml.safe_load(open(cfg_path))["tts"]
     print(f"Modelo: {tts_cfg['model']} | Voz: {tts_cfg['voice']}")
     print(f"Estilo en prompt (Gemini): {'gemini' in tts_cfg['model'].lower()}")

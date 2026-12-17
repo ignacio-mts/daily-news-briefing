@@ -1,9 +1,11 @@
 """Unit tests for selection interests, prompts, and low-consequence signals."""
 
+from src.core.config_file import resolve_config_path
 from collections import Counter
 from unittest.mock import MagicMock
 
 import numpy as np
+import pytest
 import yaml
 
 from src.core.llm_cluster_maker import (
@@ -33,7 +35,7 @@ from src.core.story_signals import (
 
 
 def _interests() -> dict:
-    with open("config.yaml") as f:
+    with open(resolve_config_path(), encoding="utf-8") as f:
         config = yaml.safe_load(f)
     return {
         key: cat["interests"]
@@ -42,8 +44,22 @@ def _interests() -> dict:
     }
 
 
+def _author_interests() -> dict:
+    """Interests of the author's private config.
+
+    A few tests pin the exact wording of the author's editorial prompts
+    (HARD REJECT lists, example brands, etc.). The generic
+    config.example.yaml shipped in the public template intentionally words
+    them differently, so those tests only run when a custom config.yaml
+    (or NEWS_BRIEFING_CONFIG) is in use.
+    """
+    if resolve_config_path() == "config.example.yaml":
+        pytest.skip("wording pinned to the author's config.yaml")
+    return _interests()
+
+
 def test_world_news_interests_reject_foreign_domestic_trivia():
-    world = _interests()["world_news"]
+    world = _author_interests()["world_news"]
     assert "política doméstica menor de otros países" in world
     assert "sueldos o beneficios de funcionarios extranjeros" in world
     assert "nombramientos y rotaciones burocráticas rutinarias" in world
@@ -56,7 +72,7 @@ def test_world_news_interests_reject_foreign_domestic_trivia():
 
 
 def test_argentina_interests_reject_local_noise():
-    argentina = _interests()["argentina"]
+    argentina = _author_interests()["argentina"]
     assert "trivia doméstica extranjera" in argentina
     assert "farándula" in argentina
     assert "chimento" in argentina
@@ -79,7 +95,7 @@ def test_argentina_interests_reject_local_noise():
 
 
 def test_world_news_interests_reject_league_football():
-    world = _interests()["world_news"]
+    world = _author_interests()["world_news"]
     assert "mismas reglas DURAS" in world
     assert "fútbol de liga" in world
     assert "Champions" in world
@@ -90,7 +106,7 @@ def test_world_news_interests_reject_league_football():
 
 
 def test_technology_interests_hard_reject_consumer_deals():
-    tech = _interests()["technology"]
+    tech = _author_interests()["technology"]
     assert "HARD REJECT" in tech
     assert "X% off" in tech
     assert "cupones" in tech
@@ -109,13 +125,13 @@ def test_technology_interests_hard_reject_consumer_deals():
 
 
 def test_business_and_argentina_interests_reject_consumer_deals():
-    interests = _interests()
+    interests = _author_interests()
     assert "deals/cupones/descuentos de consumo" in interests["business"]
     assert "ofertas, cupones y descuentos de apps de consumo" in interests["argentina"]
 
 
 def test_argentina_and_business_interests_reinforce_foreign_trivia_reject():
-    interests = _interests()
+    interests = _author_interests()
     assert "trivia doméstica extranjera" in interests["argentina"]
     business = interests["business"]
     assert "paquetes salariales" in business
@@ -126,9 +142,12 @@ def test_argentina_and_business_interests_reinforce_foreign_trivia_reject():
 
 def test_business_interests_reject_singapore_pm_pay_package():
     """Harvest 20260909-063020 cluster 0620 was assigned business as 'economics'."""
-    business = _interests()["business"]
+    business = _author_interests()["business"]
     assert "paquetes salariales" in business
     assert "ministros o primeros ministros extranjeros" in business
+
+
+def test_singapore_pm_pay_package_is_flagged_by_prefilter():
     # The harvest wording must stay a negative example for the prefilter too.
     harvest = (
         "Singapore's Prime Minister announced a 64% pay rise for ministerial "
@@ -529,7 +548,7 @@ def _cluster(cluster_id: str, article_id: int, topic: str = "tema") -> NewsClust
 
 
 def test_config_has_per_category_min_max_overrides_and_global_cap():
-    with open("config.yaml") as f:
+    with open(resolve_config_path(), encoding="utf-8") as f:
         config = yaml.safe_load(f)
     project = config["project"]
     assert project["global_max_stories"] == 24

@@ -1,18 +1,70 @@
 name: News Briefing
 
 on:
-  # Scheduled runs are DISABLED: the daily briefing now runs from the
-  # self-hosted Docker container (see docker-compose.yml / Dockerfile), which
-  # fires at 09:30 UTC = 06:30 Buenos Aires. Keeping the GitHub Actions cron
-  # enabled here would deliver a duplicate email every morning. Re-enable the
-  # `schedule` block below only if you stop self-hosting.
-  #
-  # schedule:
-  #   - cron: '30 9 * * *'   # 09:30 UTC = 06:30 Buenos Aires (ART = UTC-3)
-  workflow_dispatch:        # Manual trigger from GitHub Actions tab
+  schedule:
+    # Diario a las 09:17 UTC (06:17 en Buenos Aires, ART = UTC-3). Se evita la
+    # hora en punto a propósito: GitHub puede atrasar o descartar jobs
+    # programados en horas pico. Cambiá el cron a tu horario (siempre en UTC).
+    - cron: '17 9 * * *'
+  workflow_dispatch:        # Disparo manual desde la pestaña Actions
+
+permissions:
+  contents: read
+
+# Nunca dos corridas a la vez (evita emails duplicados).
+concurrency:
+  group: news-briefing
+  cancel-in-progress: false
 
 jobs:
+  # Si faltan los secrets necesarios, la corrida se saltea con un aviso en vez
+  # de fallar: un repo recién creado desde la plantilla (o un fork sin
+  # configurar) no manda mails de falla todos los días.
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - name: Verificar secrets requeridos
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          LLM_BACKEND: ${{ vars.LLM_BACKEND || 'openrouter' }}
+          TTS_BACKEND: ${{ vars.TTS_BACKEND || 'openrouter' }}
+          HAS_OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY != '' }}
+          HAS_AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK != '' }}
+          HAS_ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY != '' }}
+          HAS_GMAIL_SENDER: ${{ secrets.GMAIL_SENDER != '' }}
+          HAS_GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD != '' }}
+          HAS_GMAIL_RECIPIENT: ${{ secrets.GMAIL_RECIPIENT != '' }}
+        run: |
+          missing=()
+          need() { [ "$2" = "true" ] || missing+=("$1"); }
+          need GMAIL_SENDER "$HAS_GMAIL_SENDER"
+          need GMAIL_APP_PASSWORD "$HAS_GMAIL_APP_PASSWORD"
+          need GMAIL_RECIPIENT "$HAS_GMAIL_RECIPIENT"
+          case "$LLM_BACKEND" in
+            bedrock) need AWS_BEARER_TOKEN_BEDROCK "$HAS_AWS_BEARER_TOKEN_BEDROCK" ;;
+            *)       need OPENROUTER_API_KEY "$HAS_OPENROUTER_API_KEY" ;;
+          esac
+          case "$TTS_BACKEND" in
+            elevenlabs) need ELEVENLABS_API_KEY "$HAS_ELEVENLABS_API_KEY" ;;
+            *)          need OPENROUTER_API_KEY "$HAS_OPENROUTER_API_KEY" ;;
+          esac
+          if [ "$EVENT_NAME" = "schedule" ]; then level=notice; else level=warning; fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            list="$(printf '%s\n' "${missing[@]}" | sort -u | paste -sd, - | sed 's/,/, /g')"
+            echo "::$level title=News Briefing omitido::Faltan secrets: $list. Cargalos en Settings > Secrets and variables > Actions."
+            echo "### News Briefing omitido" >> "$GITHUB_STEP_SUMMARY"
+            echo "Faltan secrets: $list. Ver la sección de GitHub Actions del README." >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
   run-briefing:
+    needs: preflight
+    if: needs.preflight.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
 
@@ -61,20 +113,23 @@ jobs:
 
       - name: Run pipeline
         env:
-          # Text stages (cluster/select/redact/write_script) run on Amazon
-          # Bedrock (Nova Pro -> Nova Lite). Requires the AWS_BEARER_TOKEN_BEDROCK
-          # repo secret. Set LLM_BACKEND=openrouter to revert to OpenRouter.
-          LLM_BACKEND: bedrock
-          BEDROCK_REGION: us-east-1
-          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
-          # TTS uses OpenRouter (Google Gemini Flash TTS, voice Aoede).
-          TTS_BACKEND: openrouter
+          # Backends: Settings > Secrets and variables > Actions > Variables.
+          # Default: todo OpenRouter. Opciones: LLM_BACKEND=bedrock,
+          # TTS_BACKEND=elevenlabs (requieren su secret).
+          LLM_BACKEND: ${{ vars.LLM_BACKEND || 'openrouter' }}
+          TTS_BACKEND: ${{ vars.TTS_BACKEND || 'openrouter' }}
+          BEDROCK_REGION: ${{ vars.BEDROCK_REGION || 'us-east-1' }}
+          # Archivo de config opcional (vacío = config.yaml si existe, si no config.example.yaml).
+          NEWS_BRIEFING_CONFIG: ${{ vars.NEWS_BRIEFING_CONFIG }}
+          # Requeridos (ver preflight)
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GMAIL_SENDER: ${{ secrets.GMAIL_SENDER }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           GMAIL_RECIPIENT: ${{ secrets.GMAIL_RECIPIENT }}
-          PAGES_PAT: ${{ secrets.PAGES_PAT }}
-          # Optional. Empty secret → deterministic/LLM filter, no live Jev call.
+          # Opcionales (según backend)
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          # Opcional. Vacío → filtro determinista/LLM, sin llamada a Jev.
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           LANGCHAIN_TRACING_V2: false
         run: uv run python getnews.py

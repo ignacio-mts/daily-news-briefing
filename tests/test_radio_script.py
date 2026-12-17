@@ -1,5 +1,6 @@
 """Unit tests for deterministic radio-script category headers."""
 
+from src.core.config_file import resolve_config_path
 from unittest.mock import MagicMock
 
 import yaml
@@ -291,7 +292,7 @@ def test_editor_prompts_enforce_two_short_paragraphs():
 
 
 def test_select_forwards_per_category_min_max_and_global_cap(tmp_path, monkeypatch):
-    with open("config.yaml") as f:
+    with open(resolve_config_path(), encoding="utf-8") as f:
         config = yaml.safe_load(f)
     assert config["project"]["global_max_stories"] == 24
     assert config["project"]["max_stories_per_category"] == 4

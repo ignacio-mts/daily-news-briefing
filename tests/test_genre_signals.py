@@ -5,6 +5,7 @@ prompt; any negative genre fails the strict min-fill bar; primary-source
 genres are shown to the selector and preferred by the fill.
 """
 
+from src.core.config_file import resolve_config_path
 import json
 import logging
 from unittest.mock import MagicMock
@@ -198,7 +199,7 @@ def test_models_normalise_genre_and_tolerate_missing_fields():
 
 
 def test_config_yaml_genre_keys_load():
-    with open("config.yaml") as f:
+    with open(resolve_config_path(), encoding="utf-8") as f:
         config = yaml.safe_load(f)
     cfg = SignalConfig(config["selection"])
     assert cfg.genre_hard_drop == set(DEFAULT_GENRE_HARD_DROP)

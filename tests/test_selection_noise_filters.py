@@ -6,6 +6,7 @@ selector unflagged. These tests pin the deterministic coverage of that probe
 and a set of positive controls that must never be hard-dropped.
 """
 
+from src.core.config_file import resolve_config_path
 import logging
 from collections import Counter
 
@@ -115,7 +116,7 @@ def test_reject_taxonomy_is_single_source_of_truth():
 
 
 def test_config_yaml_selection_block_loads_with_defaults_and_extras():
-    with open("config.yaml") as f:
+    with open(resolve_config_path(), encoding="utf-8") as f:
         config = yaml.safe_load(f)
     sel = config["selection"]
     cfg = SignalConfig(sel)

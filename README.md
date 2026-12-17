@@ -6,6 +6,7 @@ selecciona lo importante, redacta resúmenes sobrios (estilo *Financial Times
 Daily Briefing*), arma un PDF, lo convierte en un guión de radio y lo locuta.
 
 - **Web:** https://ignacio-mts.github.io/estado-de-las-cosas/
+- **Tu propio briefing:** en 5 pasos con GitHub Actions, ver [Correr tu propio briefing en GitHub Actions](#correr-tu-propio-briefing-en-github-actions).
 - **Horario:** pensado para entregarse a la mañana (hora de Buenos Aires, ART / UTC-3).
 
 > El briefing está calibrado para un lector argentino: el saludo, la fecha y el
@@ -80,7 +81,7 @@ OpenRouter) sólo necesita `OPENROUTER_API_KEY` + las tres de Gmail.
 | `BEDROCK_MODELS` | No | Override de la cadena de modelos (coma-separado) | — |
 | `TTS_BACKEND` | No | `openrouter` (default) o `elevenlabs` | — |
 | `ELEVENLABS_API_KEY` | Sólo si `TTS_BACKEND=elevenlabs` | API key de ElevenLabs | https://elevenlabs.io → Profile → API key |
-| `PAGES_PAT` | No | Publicar a GitHub Pages (hoy deshabilitado) | GitHub → Fine-grained PAT |
+| `PAGES_PAT` | No | Publicación a GitHub Pages: **desactivada** (el pipeline no la ejecuta y apunta al sitio del autor) | — |
 | `LANGCHAIN_TRACING_V2` | No | Dejar en `false` | — |
 | `TYPESAFE_API_KEY` | No | Decisiones cerradas con Jev (sección, género, deal/lifestyle, duplicados ambiguos, elegibilidad de la frase). Si falta o Jev falla, el briefing sigue igual | https://typesafe.ai |
 | `JEV_MODEL` | No | Default `jev-1.13.0` (pin). `jev-latest` es el alias, hoy apunta a esa versión | — |
@@ -96,7 +97,7 @@ OpenRouter) sólo necesita `OPENROUTER_API_KEY` + las tres de Gmail.
   `AWS_BEARER_TOKEN_BEDROCK` (+ `BEDROCK_REGION`). El TTS puede seguir en
   OpenRouter.
 - **Voz con ElevenLabs:** `TTS_BACKEND=elevenlabs` + `ELEVENLABS_API_KEY`
-  (la voz se configura en `config.yaml > tts.elevenlabs`).
+  (la voz se configura en `tts.elevenlabs` de la config).
 - **Filtro Jev (opcional):** `TYPESAFE_API_KEY` en el mismo `.env`. Jev
   (`jev-1.13.0`, o `JEV_MODEL=jev-latest`) clasifica cada historia en una
   sección, marca deals y ruido de lifestyle, y confirma duplicados
@@ -232,17 +233,80 @@ uv run -m src.stages.make_audio     # MP3
 uv run -m src.stages.email_deliver
 ```
 
-## GitHub Actions (opcional)
+## Correr tu propio briefing en GitHub Actions
 
-El repo incluye `.github/workflows/news-briefing.yml`. El **cron diario está
-desactivado** (comentado) para evitar un email duplicado cuando el briefing ya
-corre en el contenedor autohospedado; queda sólo el `workflow_dispatch` manual.
-Cargá las claves como *repository secrets*. Si preferís correrlo desde GitHub en
-vez del NAS, reactivá el bloque `schedule` en el workflow — pero recordá que los
-triggers `schedule` de GitHub pueden **atrasarse varias horas** bajo carga, así
-que para horario exacto conviene el Docker autohospedado.
+La forma más simple de tener tu briefing diario **sin servidor**: GitHub corre el
+pipeline y te manda el email. En repos públicos los runners estándar de GitHub
+Actions no se facturan; en repos privados cuentan contra los minutos de tu plan.
+Los costos de las APIs (OpenRouter) corren por tu cuenta.
 
-## Configuración (`config.yaml`)
+1. **Creá tu copia.** Botón **Use this template** → *Create a new repository*
+   (o hacé un *fork*).
+2. **Habilitá Actions.** Si hiciste *fork*, entrá a la pestaña **Actions** y
+   habilitá los workflows: en un fork los workflows programados arrancan
+   deshabilitados. Un repo creado con *Use this template* no necesita este paso.
+3. **Cargá los 4 secrets** en *Settings → Secrets and variables → Actions → New
+   repository secret*:
+
+   | Secret | Qué es | Dónde obtenerlo |
+   |---|---|---|
+   | `OPENROUTER_API_KEY` | LLM de texto y voz (TTS) | https://openrouter.ai/keys |
+   | `GMAIL_SENDER` | Casilla Gmail que envía el briefing | Tu dirección de Gmail |
+   | `GMAIL_APP_PASSWORD` | Contraseña de aplicación de esa casilla (requiere 2FA) | Google Account → Seguridad → Contraseñas de aplicaciones |
+   | `GMAIL_RECIPIENT` | Quién recibe el briefing | Tu email |
+
+   Opcional, en la pestaña *Variables*: `LLM_BACKEND` (`bedrock`), `TTS_BACKEND`
+   (`elevenlabs`) y `BEDROCK_REGION`; cada backend alternativo pide su propio
+   secret (ver [Elegir backends](#elegir-backends)). Hay un `.env.example`
+   mínimo con las 4 variables arriba de todo.
+4. **Editá la config.** Este repo trae [`config.example.yaml`](config.example.yaml)
+   como configuración (si no existe `config.yaml`, se usa ese archivo). Cambiá
+   la ciudad del clima, el perfil del lector, lo que te interesa por sección y
+   **podá las fuentes** que no quieras (cada línea es una fuente; menos fuentes =
+   corrida más rápida y más barata). Si preferís, copiala a `config.yaml`, que
+   tiene prioridad.
+5. **Corrélo a mano.** *Actions → News Briefing → Run workflow*. La primera
+   corrida es la más lenta (instala dependencias y el navegador de Playwright;
+   después quedan en caché). Si todo sale bien, el email llega en unos minutos.
+
+A partir de ahí corre solo todos los días (el cron está en
+[`.github/workflows/news-briefing.yml`](.github/workflows/news-briefing.yml),
+**siempre en UTC**: por defecto 09:17 UTC = 06:17 en Buenos Aires; cambialo a tu
+horario).
+
+**Cosas que conviene saber**
+
+- **Los crons de GitHub Actions pueden atrasarse.** Según la documentación de
+  GitHub, el evento `schedule` puede atrasarse en períodos de alta carga de
+  Actions (los inicios de cada hora son horas pico) y, si la carga es lo
+  bastante alta, algunos jobs en cola pueden descartarse. Por eso el cron está
+  en el minuto 17 y no en punto. Para un horario exacto conviene el
+  [Docker autohospedado](#autohospedaje-con-docker-recomendado-para-nas).
+  Los workflows programados corren sobre el último commit de la rama por defecto.
+- **Pausa a los 60 días.** En repos públicos, GitHub deshabilita
+  automáticamente los workflows programados cuando pasan 60 días sin actividad
+  en el repositorio. Si pasa, reactivá el workflow desde *Actions → News
+  Briefing → Enable workflow*. Además, en un fork los workflows programados
+  arrancan deshabilitados (paso 2). Fuentes:
+  [events that trigger workflows → schedule](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+  y [disabling and enabling a workflow](https://docs.github.com/en/actions/managing-workflow-runs-and-deployments/managing-workflow-runs/disabling-and-enabling-a-workflow).
+- **Sin secrets, no falla.** Si faltan secrets requeridos, la corrida programada
+  se saltea con un aviso (*notice*) y no te llega un mail de falla; la corrida
+  manual avisa con una advertencia qué secrets faltan.
+- **Historial de deduplicación.** Se guarda en el caché de Actions (para no
+  repetir historias de días anteriores). GitHub borra los cachés que no se
+  usan en 7 días, así que si el briefing se pausa más de una semana, el
+  historial se pierde y puede repetir alguna historia.
+- **Zona horaria.** El saludo, la fecha y las carpetas del briefing se calculan
+  en hora de Buenos Aires, sin importar dónde corra; sólo el clima usa tu ciudad
+  (`weather` en la config).
+
+## Configuración (`config.example.yaml`)
+
+El pipeline lee `config.yaml` si existe y, si no, `config.example.yaml` (una
+plantilla genérica y comentada con 64 fuentes). Con la variable
+`NEWS_BRIEFING_CONFIG` (o la *variable* de Actions del mismo nombre) podés
+apuntar a otro archivo.
 
 - **Fuentes** por categoría (`categories.*.feeds`) y **orden** de categorías
   (`project.category_order`).
