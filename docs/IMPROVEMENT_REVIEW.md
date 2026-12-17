@@ -54,7 +54,7 @@ harvest ─► cluster ─► dedup ─► select ─► redact ─► fetch_wea
 - Encabezados de categoría deterministas en el audio; saludo/fecha/clima/cierre propiedad del código.
 - HARD REJECT de fútbol de liga, trivia doméstica extranjera y deals/promos de consumo (incluido el relleno de mínimos).
 - `reader_profile` asume sofisticación técnica (sin glosas tipo "Nvidia, la empresa que…").
-- Backends: Bedrock (Nova) para texto, OpenRouter (Gemini TTS, voz Aoede) para voz; Docker en el servidor vía `deploy_nas.sh` operado por un agente.
+- Backends: Bedrock (Nova) para texto, OpenRouter (Gemini TTS, voz Aoede) para voz; Docker en un servidor propio (NAS) vía `deploy_nas.sh`.
 
 ---
 
@@ -141,7 +141,7 @@ Diagnóstico específico:
 - **Problema:** E6. No hay número. "Sigue entrando basura" es cierto pero no cuantificado ni clasificado; sin eso no se puede saber si S2–S6 mejoran o empeoran.
 - **Por qué duele:** cada cambio de prompt hoy es un experimento en producción con n=1 (el briefing de mañana). Y las causas se mezclan: ¿entró por el LLM, por el fill, por lavado del naming, por un feed?
 - **Cambio propuesto:**
-  1. `scripts/label_selection.py <ts>` (corre en la Mac contra el NAS vía SSH, o un agente lo corre): lista las N historias seleccionadas del día con título crudo, fuente(s), URL, `reason` y **origen** (`llm` / `fill`), y pide por cada una `✓` o `✗ <clase>` con la taxonomía de S2 (`deal`, `affiliate`, `press_release`, `sports`, `gossip`, `service`, `opinion`, `foreign_trivia`, `irrelevant`, `duplicate`, `stale`). Escribe `tests/fixtures/harvests/<ts>/labels.yaml` junto con `clusters.json` y `articles_meta.json` (título/URL/fuente/summary corto; sin `content_full`).
+  1. `scripts/label_selection.py <ts>` (corre contra el servidor vía SSH, o directamente en el servidor): lista las N historias seleccionadas del día con título crudo, fuente(s), URL, `reason` y **origen** (`llm` / `fill`), y pide por cada una `✓` o `✗ <clase>` con la taxonomía de S2 (`deal`, `affiliate`, `press_release`, `sports`, `gossip`, `service`, `opinion`, `foreign_trivia`, `irrelevant`, `duplicate`, `stale`). Escribe `tests/fixtures/harvests/<ts>/labels.yaml` junto con `clusters.json` y `articles_meta.json` (título/URL/fuente/summary corto; sin `content_full`).
   2. KPI: **precisión = ✓ / seleccionadas**, por día y por categoría, con desglose por clase de ✗ y por origen. Objetivo inicial: ≥ 90% (≤ 2 basuras de 24). Segundo KPI: **basura por origen** (si el fill aporta la mayoría de ✗, S3 es la prioridad; si es el LLM, S4/S6).
   3. `scripts/eval_selection.py` corre la parte determinista (signals, drops, fill, trim) sobre los fixtures y reporta cuántas ✗ etiquetadas *habrían* sido descartadas por código con cada cambio propuesto. Con `--llm` repite la selección real para medir el prompt.
   4. Workflow de `pytest` en PRs (hoy no existe) que incluye los fixtures como tests de regresión, en lugar de dicts inline como el de PR #18.
@@ -355,7 +355,7 @@ Ver R13. Afecta selección: hoy un desarrollo importante de una historia en curs
 - **Cambio propuesto:**
   1. `timeout -k 60 5400 uv run python getnews.py` en `run_pipeline` (90 min, igual que el `timeout-minutes` de Actions) y enviar `send_failure_notification("Timeout", …)` si sale por 124.
   2. Dead-man's switch: al final de una corrida exitosa, `curl` a un check de healthchecks.io (gratis) o escribir `workspace/last_success.json`; si no llega el ping en 26 h, avisa por email/Telegram. Alternativa sin servicio externo: un segundo servicio en compose que compara `last_success.json` con la fecha y manda el email.
-  3. `HEALTHCHECK` en el Dockerfile que falle si `last_success.json` tiene más de 30 h, para que un agente lo vea en `docker ps`.
+  3. `HEALTHCHECK` en el Dockerfile que falle si `last_success.json` tiene más de 30 h, para que se vea en `docker ps`.
 - **Riesgos:** ninguno. Elegir un timeout holgado: en días con throttling la corrida llegó a 70 min (PR #5).
 - **Referencias:** `scripts/entrypoint.sh`, `getnews.py::fail`, `src/stages/make_audio.py` (único stage con timeout).
 
@@ -430,7 +430,7 @@ Ver R13. Afecta selección: hoy un desarrollo importante de una historia en curs
 
 - **Esfuerzo:** S–M · **Problema:** el contenedor corre como root (no hay `USER`), ejecuta Chromium contra sitios arbitrarios en el mismo proceso que tiene todas las claves en el entorno, y sin límite de memoria (Chromium + embeddings en un NAS). Dependencias declaradas pero no usadas en `src/`: `tavily-python`, `librosa` (arrastra numba/llvmlite), `google-generativeai`, `google-genai`, `langchain-google-genai`, `markdown`. `.env.example` lista `TAVILY_API_KEY` sin uso (`PAGES_PAT` sí lo usa `publish_web`, hoy deshabilitado).
 - **Cambio:** `USER app` no-root con `workspace` chown'eado; `mem_limit`/`deploy.resources` en compose; `cap_drop: [ALL]`; `read_only: true` con `tmpfs` para `/tmp` y el volumen de `workspace`; quitar deps no usadas y regenerar `uv.lock`; limpiar `.env.example`. Opcional: `security_opt: no-new-privileges`.
-- **Riesgos:** Playwright necesita `/dev/shm` razonable (`shm_size: 1g`) y permisos en `PLAYWRIGHT_BROWSERS_PATH`; probar con `--test` en el NAS vía un agente.
+- **Riesgos:** Playwright necesita `/dev/shm` razonable (`shm_size: 1g`) y permisos en `PLAYWRIGHT_BROWSERS_PATH`; probar con `--test` en el servidor.
 
 #### R17 · Secretos y superficie de datos
 
@@ -500,7 +500,7 @@ Ver R13. Afecta selección: hoy un desarrollo importante de una historia en curs
 - **No perseguir la basura con más regex globales de título como estrategia principal.** Los regex son la red de seguridad; la primera línea es no traerla (S10), la segunda descartarla por sección/género/wire (S2, S4, S5), la tercera el crítico (S6).
 - **No agregar otra llamada LLM grande.** El crítico (S6) es una llamada chica sobre 24 items; el género (S4) va en una llamada que ya existe.
 - **No cambiar de backends ni de voz** como parte de este trabajo. Bedrock/Nova para texto y Gemini TTS Aoede por OpenRouter están funcionando; los cambios de modelo se evalúan con S1 y R12, no antes.
-- **No mover la ejecución fuera del NAS.** Docker en el servidor con `deploy_nas.sh` vía un agente es el camino; Actions y Automations quedan como respaldo documentado.
+- **No mover la ejecución fuera del NAS.** Docker en el servidor propio con `deploy_nas.sh` es el camino; Actions y Automations quedan como respaldo documentado.
 - **No tocar `reader_profile`.** Está bien calibrado; lo que falta es que `ciberseguridad` y `science` tengan `interests` a la altura (S9.2).
 
 ---

@@ -13,6 +13,14 @@ from rich.console import Console
 from rich.panel import Panel
 
 logger = logging.getLogger("news_briefing")
+
+
+def _mask_email(address: str) -> str:
+    """Mask an email address for logs (e.g. ``ab***@example.com``)."""
+    local, sep, domain = (address or "").partition("@")
+    if not sep:
+        return "***"
+    return f"{local[:2]}***@{domain}"
 console = Console()
 
 _DAYS_ES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
@@ -112,7 +120,7 @@ def run_email_deliver(target_dir: str = None) -> str | None:
             server.login(sender, password)
             server.sendmail(sender, recipient, msg.as_string())
         console.print(Panel(
-            f"[bold green]Briefing sent![/bold green]\nTo: [blue]{recipient}[/blue]",
+            f"[bold green]Briefing sent![/bold green]\nTo: [blue]{_mask_email(recipient)}[/blue]",
             title="Deliver"
         ))
         return recipient
@@ -155,7 +163,7 @@ def send_failure_notification(stage: str, error: str) -> bool:
         with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
             server.login(sender, password)
             server.sendmail(sender, recipient, msg.as_string())
-        console.print(f"[bold yellow]Failure notification sent to {recipient}.[/bold yellow]")
+        console.print(f"[bold yellow]Failure notification sent to {_mask_email(recipient)}.[/bold yellow]")
         return True
     except Exception as e:
         console.print(f"[bold red]Could not send failure notification: {e}[/bold red]")

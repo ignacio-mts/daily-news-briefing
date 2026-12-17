@@ -1,7 +1,7 @@
 flowchart TD
     CRON["⏰ Cron — 06:30 ART"]:::trigger --> HARVEST
 
-    HARVEST["1 · harvest<br/>RSS + web scraping — ~20 fuentes"]
+    HARVEST["1 · harvest<br/>RSS + web scraping — 64 fuentes"]
     CLUSTER["2 · cluster<br/>Agrupa noticias similares<br/>local embeddings / LLM"]
     SELECT["3 · select<br/>Elige las mejores historias — Gemini LLM"]
     REDACT["4 · redact<br/>Redacta resúmenes — Gemini LLM"]

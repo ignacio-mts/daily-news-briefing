@@ -1,7 +1,7 @@
 # El Estado de las Cosas — News Briefing
 
 Resumen diario de noticias en **PDF + audio**, generado automáticamente con IA y
-entregado por email cada mañana. Junta ~20 fuentes (RSS + scraping), agrupa y
+entregado por email cada mañana. Junta 64 fuentes (RSS + scraping), agrupa y
 selecciona lo importante, redacta resúmenes sobrios (estilo *Financial Times
 Daily Briefing*), arma un PDF, lo convierte en un guión de radio y lo locuta.
 
@@ -39,7 +39,7 @@ Daily Briefing*), arma un PDF, lo convierte en un guión de radio y lo locuta.
 ```mermaid
 flowchart TD
     CRON["⏰ Trigger diario"]:::trigger --> HARVEST
-    HARVEST["1 · harvest<br/>RSS + scraping — ~20 fuentes"]
+    HARVEST["1 · harvest<br/>RSS + scraping — 64 fuentes"]
     CLUSTER["2 · cluster<br/>Agrupa noticias similares<br/>(embeddings locales)"]
     DEDUP["2.5 · dedup<br/>Filtra repetidas vs historial"]
     SELECT["3 · select<br/>Elige las mejores historias (LLM)"]
@@ -107,7 +107,7 @@ OpenRouter) sólo necesita `OPENROUTER_API_KEY` + las tres de Gmail.
   (LLM + señales deterministas). Cada llamada loguea `model` y tokens
   (`[jev] model=… input_tokens=… output_tokens=…`).
 
-### Clave de Jev en el NAS (el servidor)
+### Clave de Jev en el servidor (Docker)
 
 El contenedor lee `.env` por `env_file` (no se hornea en la imagen). En el
 NAS, en el checkout del repo:
@@ -287,7 +287,7 @@ uv run python -m src.tools.label_selection list
 #    · s = saltear · q = salir. Sólo pregunta las que faltan.
 uv run python -m src.tools.label_selection label
 
-#    …o sin interacción (ideal por SSH, o para un agente): ID=ok | ID=junk | ID=<clase>[:nota]
+#    …o sin interacción (ideal por SSH o para un agente): ID=ok | ID=junk | ID=<clase>[:nota]
 uv run python -m src.tools.label_selection label --dir 20260916-063006 \
   --set 0012=ok --set 0049=deal:promo de Wired --set 0031=press_release
 
@@ -312,7 +312,7 @@ Objetivo inicial: ≥ 90 % (≤ 2 basuras en 24). Si la mayoría de las ✗ es
 puede etiquetar desde afuera del contenedor con el repo clonado
 (`uv run python -m src.tools.label_selection …`) o adentro con
 `docker compose run --rm news-briefing uv run python -m src.tools.label_selection label`.
-Desde la Mac por SSH: `ssh <tu-servidor> 'cd news-briefing && uv run python -m src.tools.label_selection list'`
+Desde otra máquina por SSH: `ssh <tu-servidor> 'cd news-briefing && uv run python -m src.tools.label_selection list'`
 y después `label --set …` con los IDs que se vean. También hay atajos
 `make label DIR=…` y `make precision`.
 
