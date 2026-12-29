@@ -13,8 +13,10 @@ from rich.panel import Panel
 logger = logging.getLogger("news_briefing")
 console = Console()
 
-_PAGES_REPO = "github.com/ignacio-mts/estado-de-las-cosas.git"
-_PAGES_BASE_URL = "https://ignacio-mts.github.io/estado-de-las-cosas"
+# Sitio de ejemplo del autor (el link del README). Esta plantilla nunca lo
+# usa como destino: una copia nueva no clona ni pushea ahí.
+AUTHOR_PAGES_REPO = "ignacio-mts/estado-de-las-cosas"
+AUTHOR_PAGES_URL = "https://ignacio-mts.github.io/estado-de-las-cosas"
 _DAYS_ES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 _MONTHS_ES = [
     "", "enero", "febrero", "marzo", "abril", "mayo", "junio",
@@ -196,9 +198,61 @@ def _generate_index(editions: list[dict]) -> str:
 """
 
 
-def _generate_edition_page(ed: dict) -> str:
+def normalize_pages_repo(value: str) -> str:
+    """Devuelve ``owner/repo`` en minúsculas, sin esquema ni sufijo ``.git``."""
+    text = (value or "").strip().lower()
+    for prefix in ("https://", "http://"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    if text.startswith("git@") and ":" in text:
+        text = text[len("git@"):].replace(":", "/", 1)
+    text = text.strip("/")
+    if text.endswith(".git"):
+        text = text[: -len(".git")]
+    text = text.strip("/")
+    if text.startswith("github.com/"):
+        text = text[len("github.com/"):]
+    return text.strip("/")
+
+
+def is_author_pages_target(repo: str, base_url: str) -> bool:
+    """True si el repo o la URL pública son el sitio de ejemplo del autor."""
+    if normalize_pages_repo(repo) == AUTHOR_PAGES_REPO:
+        return True
+    url = (base_url or "").strip().rstrip("/").lower()
+    author = AUTHOR_PAGES_URL.rstrip("/").lower()
+    return url == author or url.startswith(author + "/")
+
+
+def resolve_pages_target(repo: str | None, base_url: str | None) -> tuple[str, str] | str:
+    """Destino de publicación, o ``missing`` / ``author`` / ``invalid``.
+
+    Si está bien, devuelve ``(github.com/owner/repo.git, base_url)``. Nunca
+    devuelve el sitio del autor.
+    """
+    raw_repo = (repo or "").strip()
+    base = (base_url or "").strip().rstrip("/")
+    if not raw_repo or not base:
+        return "missing"
+    if is_author_pages_target(raw_repo, base):
+        return "author"
+    normalized = normalize_pages_repo(raw_repo)
+    owner, _, name = normalized.partition("/")
+    if (
+        not owner
+        or not name
+        or "/" in name
+        or any(ch in normalized for ch in " @:?")
+        or not base.startswith("https://")
+    ):
+        return "invalid"
+    return f"github.com/{owner}/{name}.git", base
+
+
+def _generate_edition_page(ed: dict, base_url: str) -> str:
     header = _HEADER_HTML.format(logo_path="../logo.png")
-    edition_url = f"{_PAGES_BASE_URL}/editions/{ed['iso']}.html"
+    edition_url = f"{base_url.rstrip('/')}/editions/{ed['iso']}.html"
     return f"""<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -225,9 +279,11 @@ def _generate_edition_page(ed: dict) -> str:
 
 
 def run_publish_web(target_dir: str = None) -> str | None:
-    """
-    Pushes PDF, MP3, logo, and generated HTML pages to the public GitHub Pages repo.
-    Requires env var: PAGES_PAT (GitHub personal access token with repo Contents write).
+    """Publica PDF, MP3 y HTML en un GitHub Pages del usuario.
+
+    ``getnews.py`` no llama a este stage. Hacen falta ``PAGES_PAT``,
+    ``PAGES_REPO`` y ``PAGES_BASE_URL`` de un repo propio. Si el destino es el
+    sitio de ejemplo del autor, no clona ni pushea.
     """
     load_dotenv()
 
@@ -237,9 +293,35 @@ def run_publish_web(target_dir: str = None) -> str | None:
             console.print("[bold red]No harvest directory found![/bold red]")
             return None
 
+    resolved = resolve_pages_target(os.getenv("PAGES_REPO"), os.getenv("PAGES_BASE_URL"))
+    if resolved == "missing":
+        console.print(
+            "[bold yellow]Publicación web omitida.[/bold yellow] "
+            "Este stage no corre en el pipeline. Para publicar en un GitHub Pages "
+            "tuyo definí PAGES_PAT, PAGES_REPO y PAGES_BASE_URL. Sin eso no se "
+            "clona ni se pushea ningún repo."
+        )
+        return None
+    if resolved == "author":
+        console.print(
+            "[bold red]Esta plantilla no publica en el sitio de ejemplo del autor "
+            "(ignacio-mts/estado-de-las-cosas).[/bold red] "
+            "Ese link del README es sólo una muestra. Apuntá PAGES_REPO y "
+            "PAGES_BASE_URL a un repo tuyo."
+        )
+        return None
+    if not isinstance(resolved, tuple):
+        console.print(
+            "[bold red]PAGES_REPO o PAGES_BASE_URL no sirven.[/bold red] "
+            "PAGES_REPO tiene que ser github.com/<usuario>/<repo>.git y "
+            "PAGES_BASE_URL una URL https de ese sitio."
+        )
+        return None
+    clone_host, base_url = resolved
+
     pat = os.getenv("PAGES_PAT")
     if not pat:
-        console.print("[bold red]Missing env var: PAGES_PAT[/bold red]")
+        console.print("[bold red]Falta la variable PAGES_PAT[/bold red]")
         return None
 
     folder_name = os.path.basename(target_dir)
@@ -272,7 +354,7 @@ def run_publish_web(target_dir: str = None) -> str | None:
 
     tmpdir = tempfile.mkdtemp()
     try:
-        repo_url = f"https://x-access-token:{pat}@{_PAGES_REPO}"
+        repo_url = f"https://x-access-token:{pat}@{clone_host}"
         subprocess.run(["git", "clone", "--depth=1", repo_url, tmpdir], check=True, capture_output=True)
 
         # Copy assets
@@ -307,7 +389,7 @@ def run_publish_web(target_dir: str = None) -> str | None:
         for ed in editions:
             page_path = os.path.join(editions_dir, f"{ed['iso']}.html")
             with open(page_path, "w", encoding="utf-8") as f:
-                f.write(_generate_edition_page(ed))
+                f.write(_generate_edition_page(ed, base_url))
 
         subprocess.run(["git", "config", "user.email", "actions@github.com"], cwd=tmpdir, check=True, capture_output=True)
         subprocess.run(["git", "config", "user.name", "GitHub Actions"], cwd=tmpdir, check=True, capture_output=True)
@@ -315,17 +397,20 @@ def run_publish_web(target_dir: str = None) -> str | None:
         subprocess.run(["git", "commit", "-m", f"briefing {iso}"], cwd=tmpdir, check=True, capture_output=True)
         subprocess.run(["git", "push"], cwd=tmpdir, check=True, capture_output=True)
 
-        edition_url = f"{_PAGES_BASE_URL}/editions/{iso}.html"
+        edition_url = f"{base_url}/editions/{iso}.html"
         console.print(Panel(
-            f"[bold green]Published to GitHub Pages![/bold green]\n"
-            f"Index: [blue]{_PAGES_BASE_URL}/[/blue]\n"
-            f"Edition: [blue]{edition_url}[/blue]",
+            f"[bold green]Publicado en GitHub Pages.[/bold green]\n"
+            f"Índice: [blue]{base_url}/[/blue]\n"
+            f"Edición: [blue]{edition_url}[/blue]",
             title="Publish Web"
         ))
         return edition_url
 
     except subprocess.CalledProcessError as e:
-        console.print(f"[bold red]Failed to publish to GitHub Pages: {e.stderr.decode() if e.stderr else e}[/bold red]")
+        detail = e.stderr.decode(errors="replace") if e.stderr else str(e)
+        if pat:
+            detail = detail.replace(pat, "***")
+        console.print(f"[bold red]No se pudo publicar en GitHub Pages: {detail}[/bold red]")
         return None
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)

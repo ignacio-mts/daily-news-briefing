@@ -2,9 +2,12 @@
 #
 # Deploy / update the news-briefing container on this host (e.g. a NAS).
 #
-# Run this ON the NAS, from the repo root, after cloning once:
-#     git clone -b main https://github.com/ignacio-mts/news-briefing.git
-#     cd news-briefing
+# Run this ON the NAS, from the repo root, after cloning once.
+# Cloná tu copia (fork o "Use this template") o este repo público.
+# No uses un repo privado del autor.
+#     git clone https://github.com/<tu-usuario>/<tu-repo>.git
+#     cd <tu-repo>
+#     # o: git clone https://github.com/ignacio-mts/daily-news-briefing.git
 #     cp .env.example .env      # fill in your keys (see below)
 #     ./scripts/deploy_nas.sh            # build + start (daily at 06:30 AR)
 #     ./scripts/deploy_nas.sh --test     # same, then run one briefing now
