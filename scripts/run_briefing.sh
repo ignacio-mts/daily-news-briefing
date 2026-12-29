@@ -3,8 +3,9 @@
 # One-shot runner for the daily news briefing.
 #
 # Intended for a Cursor scheduled Automation (or any host/cron scheduler): it
-# selects the production backends and runs the pipeline exactly once, then exits
-# with the pipeline's status code.
+# runs the pipeline exactly once, then exits with the pipeline's status code.
+# Text and voice default to OpenRouter. Export LLM_BACKEND / TTS_BACKEND /
+# BEDROCK_REGION before calling this script to override those defaults.
 #
 # API keys and email credentials are read from the environment. On a Cursor
 # Cloud Agent these come from Secrets (injected as env vars); locally a .env

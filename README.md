@@ -5,7 +5,7 @@ entregado por email cada mañana. Junta 64 fuentes (RSS + scraping), agrupa y
 selecciona lo importante, redacta resúmenes sobrios (estilo *Financial Times
 Daily Briefing*), arma un PDF, lo convierte en un guión de radio y lo locuta.
 
-- **Web:** https://ignacio-mts.github.io/estado-de-las-cosas/
+- **Web:** https://ignacio-mts.github.io/estado-de-las-cosas/ (ejemplo del autor; esta plantilla no publica ahí)
 - **Tu propio briefing:** en 5 pasos con GitHub Actions, ver [Correr tu propio briefing en GitHub Actions](#correr-tu-propio-briefing-en-github-actions).
 - **Horario:** pensado para entregarse a la mañana (hora de Buenos Aires, ART / UTC-3).
 
@@ -81,7 +81,9 @@ OpenRouter) sólo necesita `OPENROUTER_API_KEY` + las tres de Gmail.
 | `BEDROCK_MODELS` | No | Override de la cadena de modelos (coma-separado) | — |
 | `TTS_BACKEND` | No | `openrouter` (default) o `elevenlabs` | — |
 | `ELEVENLABS_API_KEY` | Sólo si `TTS_BACKEND=elevenlabs` | API key de ElevenLabs | https://elevenlabs.io → Profile → API key |
-| `PAGES_PAT` | No | Publicación a GitHub Pages: **desactivada** (el pipeline no la ejecuta y apunta al sitio del autor) | — |
+| `PAGES_PAT` | No | No lo usa el pipeline. Sólo si corrés `publish_web` a mano, junto con `PAGES_REPO` y `PAGES_BASE_URL` de **tu** sitio. Si apuntan al ejemplo del autor, el stage se niega | GitHub → Settings → Developer settings → PAT con permiso de escritura en tu repo |
+| `PAGES_REPO` | No | Repo Pages propio, por ejemplo `github.com/<usuario>/<repo>.git`. Sin esto no se publica nada | — |
+| `PAGES_BASE_URL` | No | URL pública de ese sitio, por ejemplo `https://<usuario>.github.io/<repo>` | — |
 | `LANGCHAIN_TRACING_V2` | No | Dejar en `false` | — |
 | `TYPESAFE_API_KEY` | No | Decisiones cerradas con Jev (sección, género, deal/lifestyle, duplicados ambiguos, elegibilidad de la frase). Si falta o Jev falla, el briefing sigue igual | https://typesafe.ai |
 | `JEV_MODEL` | No | Default `jev-1.13.0` (pin). `jev-latest` es el alias, hoy apunta a esa versión | — |
@@ -135,8 +137,14 @@ scheduler de GitHub Actions) y sin costo de nube.
 para la corrida (embeddings + Chromium).
 
 ```bash
-git clone https://github.com/ignacio-mts/news-briefing.git
-cd news-briefing
+# Tu propia copia (fork o repo creado con "Use this template"):
+git clone https://github.com/<tu-usuario>/<tu-repo>.git
+cd <tu-repo>
+
+# Para probar esta plantilla tal cual, en vez de lo de arriba:
+# git clone https://github.com/ignacio-mts/daily-news-briefing.git
+# cd daily-news-briefing
+
 cp .env.example .env        # completá tus claves
 docker compose up -d --build
 ```
@@ -174,12 +182,15 @@ dependencias y los **Secrets** se inyectan como variables de entorno.
 
 Pasos (una sola vez, desde tu cuenta de Cursor):
 
-1. Cargá las claves en **Secrets** (tipo *Runtime Secret*): `AWS_BEARER_TOKEN_BEDROCK`,
-   `OPENROUTER_API_KEY`, `GMAIL_SENDER`, `GMAIL_APP_PASSWORD`, `GMAIL_RECIPIENT`.
+1. Cargá las claves en **Secrets** (tipo *Runtime Secret*): `OPENROUTER_API_KEY`,
+   `GMAIL_SENDER`, `GMAIL_APP_PASSWORD`, `GMAIL_RECIPIENT`.
    Opcional: `TYPESAFE_API_KEY` para el filtro Jev. Sin ese secret el briefing
    corre igual, con el filtro actual.
-   (Los no-secretos `LLM_BACKEND`/`BEDROCK_REGION`/`TTS_BACKEND` ya los fija el
-   script runner, no hace falta cargarlos.)
+   `scripts/run_briefing.sh` deja texto y voz en OpenRouter
+   (`LLM_BACKEND=openrouter`, `TTS_BACKEND=openrouter`) si no los exportás
+   antes de llamarlo. Para texto con Bedrock, exportá `LLM_BACKEND=bedrock`
+   y cargá también el secret `AWS_BEARER_TOKEN_BEDROCK` (y, si hace falta,
+   `BEDROCK_REGION`; el default del script es `us-east-1`).
 2. Entrá a `cursor.com/automations` → **New automation**.
 3. Trigger **Scheduled** → cron `30 9 * * *` (09:30 UTC = 06:30 AR).
    Verificá en la UI la zona horaria del cron; si no es UTC, ajustá la hora.
@@ -189,8 +200,8 @@ Pasos (una sola vez, desde tu cuenta de Cursor):
    > archivos. Cuando termine, reportá el código de salida.
 6. Guardá y activá.
 
-`scripts/run_briefing.sh` fija los backends de producción (Bedrock + OpenRouter
-TTS) y corre el pipeline una vez. Sirve igual para el Task Scheduler de un NAS o
+`scripts/run_briefing.sh` corre el pipeline una vez con esos defaults
+(OpenRouter para texto y voz). Sirve igual para el Task Scheduler de un NAS o
 cualquier cron de host.
 
 > Consideraciones: el trigger puede arrancar con **algo de retraso** (nunca
@@ -376,7 +387,7 @@ Objetivo inicial: ≥ 90 % (≤ 2 basuras en 24). Si la mayoría de las ✗ es
 puede etiquetar desde afuera del contenedor con el repo clonado
 (`uv run python -m src.tools.label_selection …`) o adentro con
 `docker compose run --rm news-briefing uv run python -m src.tools.label_selection label`.
-Desde otra máquina por SSH: `ssh <tu-servidor> 'cd news-briefing && uv run python -m src.tools.label_selection list'`
+Desde otra máquina por SSH: `ssh <tu-servidor> 'cd <directorio-del-repo> && uv run python -m src.tools.label_selection list'`
 y después `label --set …` con los IDs que se vean. También hay atajos
 `make label DIR=…` y `make precision`.
 
@@ -426,4 +437,4 @@ Issues y PRs son bienvenidos. Para desarrollo, seguí "Ejecución local".
 
 ## Licencia
 
-_Pendiente de definir._ (Sugerencia: MIT para uso/rehosteo libre.)
+MIT. Copyright (c) 2026 Ignacio Mieites. El texto completo está en [`LICENSE`](LICENSE).

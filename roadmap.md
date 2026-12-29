@@ -87,7 +87,7 @@ Fuentes a agregar al `config.yaml`. Algunas requieren scraping web (no tienen RS
 ## ✅ Completed Features
 
 ### Automated Cron Scheduling
-- GitHub Actions cron `30 9 * * *` = 09:30 UTC = **06:30 ART**. Timeout: 90 min. Manual trigger via `workflow_dispatch`.
+- GitHub Actions cron `17 9 * * *` = 09:17 UTC = **06:17 ART**. Timeout: 90 min. Disparo manual con `workflow_dispatch`. El contenedor Docker usa otro horario (`RUN_AT_UTC`, default 09:30 UTC).
 
 ### Email Delivery System
 - Gmail SMTP SSL (port 465). Sends PDF + MP3 (or WAV fallback) as attachments to the configured recipient.
@@ -101,5 +101,5 @@ Fuentes a agregar al `config.yaml`. Algunas requieren scraping web (no tienen RS
 - `redact` stage runs 15 concurrent LLM calls (`BriefingItem` per story). Results are ordered by original input sequence.
 
 ### Stateful News (Deduplicación entre ediciones)
-- Stage `dedup` corre entre `cluster` y `select`. Compara clusters nuevos contra historial de 14 días usando similitud coseno (threshold 0.85) sobre embeddings `paraphrase-multilingual-MiniLM-L12-v2`.
+- Stage `dedup` corre entre `cluster` y `select`. Compara clusters nuevos contra historial de 14 días usando similitud coseno (threshold 0.75) sobre embeddings `paraphrase-multilingual-MiniLM-L12-v2`.
 - Al finalizar cada ejecución exitosa, guarda las noticias seleccionadas en `workspace/briefing_history.jsonl`. No-fatal si el historial no existe.

@@ -101,7 +101,8 @@ def main():
         fail("Audio generation")
         return
 
-    # Phase 7: Email delivery (GitHub Pages publish temporarily disabled)
+    # Fase 7: email. publish_web no forma parte del pipeline: una copia de
+    # esta plantilla no publica en el sitio de ejemplo del autor.
     email_output = run_email_deliver(target_dir)
 
     if not email_output:

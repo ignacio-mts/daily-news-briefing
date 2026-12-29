@@ -3,18 +3,16 @@ flowchart TD
 
     HARVEST["1 · harvest<br/>RSS + web scraping — 64 fuentes"]
     CLUSTER["2 · cluster<br/>Agrupa noticias similares<br/>local embeddings / LLM"]
-    SELECT["3 · select<br/>Elige las mejores historias — Gemini LLM"]
-    REDACT["4 · redact<br/>Redacta resúmenes — Gemini LLM"]
+    SELECT["3 · select<br/>Elige las mejores historias (LLM)"]
+    REDACT["4 · redact<br/>Redacta resúmenes (LLM)"]
 
     PUBLISH["5a · publish<br/>Genera PDF — WeasyPrint"]
-    WRITE_SCRIPT["5b · write_script<br/>Escribe radio script — Gemini LLM"]
-    MAKE_AUDIO["6 · make_audio<br/>Síntesis de voz — Gemini TTS"]
+    WRITE_SCRIPT["5b · write_script<br/>Guión de radio (LLM)"]
+    MAKE_AUDIO["6 · make_audio<br/>Síntesis de voz (TTS)"]
 
     PAYLOAD(["📦 payload<br/>PDF + MP3"]):::payload
 
     EMAIL["email_deliver<br/>Gmail SMTP"]:::delivery
-    WEB["publish_web<br/>GitHub Pages"]:::delivery
-    TWITTER["twitter<br/>próximamente..."]:::future
 
     HARVEST --> CLUSTER --> SELECT --> REDACT
 
@@ -24,14 +22,16 @@ flowchart TD
     PUBLISH --> PAYLOAD
     MAKE_AUDIO --> PAYLOAD
 
-    PAYLOAD --> EMAIL & WEB & TWITTER
+    PAYLOAD --> EMAIL
+    %% publish_web no corre en getnews.py. Es opt-in (PAGES_REPO propio) y
+    %% esta plantilla no publica en el sitio de ejemplo del autor.
+    %% twitter no está implementado.
 
     classDef trigger fill:#f5f0e8,stroke:#999
     classDef parallel fill:#dbeafe,stroke:#3b82f6,stroke-width:1.5px
     classDef sequential fill:#fff,stroke:#555
     classDef payload fill:#fef9c3,stroke:#ca8a04,stroke-width:1.5px
     classDef delivery fill:#dcfce7,stroke:#16a34a,stroke-width:1.5px
-    classDef future fill:#f4f4f5,stroke:#a1a1aa,stroke-dasharray:5 5
 
     class PUBLISH,WRITE_SCRIPT parallel
     class HARVEST,CLUSTER,SELECT,REDACT,MAKE_AUDIO sequential

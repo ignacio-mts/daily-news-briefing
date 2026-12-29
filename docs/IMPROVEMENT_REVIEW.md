@@ -1,6 +1,6 @@
 # Revisión de arquitectura y calidad de producto
 
-**Repo:** `ignacio-mts/news-briefing` · **Base revisada:** `main @ d7cabaa` (post PR #18) · **Fecha:** 2026-09-16
+**Plantilla pública:** este repositorio. **Revisión original:** escrita sobre el repo de trabajo del autor (`ignacio-mts/news-briefing`, privado), `main @ d7cabaa` (post PR #18), 2026-09-16. Ese repo no hace falta para correr el briefing; los SHA citados pueden no estar en esta copia.
 
 Este documento es una revisión de arquitectura y de calidad editorial orientada a un solo objetivo: que el briefing diario sirva mejor a su lector. No implementa nada; propone. Cada recomendación tiene problema, por qué duele al objetivo, cambio concreto, esfuerzo (S/M/L) y riesgos. Los hallazgos de código fueron verificados con *probes* reproducibles (Anexo A) contra el código real, no por lectura sola.
 
